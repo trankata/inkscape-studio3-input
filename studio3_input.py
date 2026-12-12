@@ -1,0 +1,904 @@
+#!/usr/bin/env python3
+"""Silhouette Studio (.studio3) вход за Inkscape.
+
+- Векторните контури се добавят винаги (точни, от файла).
+- Обект, който реферира картинка с бял фон (стикер/клипарт), получава
+  картинката в пълна резолюция, подрязана по контура си.
+- Ако в документа има и снимка без фон (full-bleed), цялата композиция
+  се показва от вграденото превю, за да не се разминава с контура.
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import base64
+import struct
+import json
+import re
+import math
+
+import inkex
+from inkex.extensions import InputExtension
+
+CLI = os.environ.get('STUDIO3SVG') or os.path.expanduser('~/.local/share/studio3svg/bin/studio3svg.js')
+SIG = b'\x89PNG\r\n\x1a\n'
+END = b'IEND\xaeB`\x82'
+
+
+# ---------- геометрия ----------
+
+def path_data(path, digits=3):
+    f = lambda n: round(n, digits)
+    parts = []
+    for sp in path.get("subpaths", []):
+        pts = sp.get("points", [])
+        if not pts:
+            continue
+        parts.append("M%s %s" % (f(pts[0]["x"]), f(pts[0]["y"])))
+        def seg(a, b):
+            if not a.get("out") and not b.get("in"):
+                return "L%s %s" % (f(b["x"]), f(b["y"]))
+            c1 = (a["x"] + a["out"][0], a["y"] + a["out"][1]) if a.get("out") else (a["x"], a["y"])
+            c2 = (b["x"] + b["in"][0], b["y"] + b["in"][1]) if b.get("in") else (b["x"], b["y"])
+            return "C%s %s %s %s %s %s" % (f(c1[0]), f(c1[1]), f(c2[0]), f(c2[1]), f(b["x"]), f(b["y"]))
+        for i in range(1, len(pts)):
+            parts.append(seg(pts[i - 1], pts[i]))
+        if sp.get("closed"):
+            if len(pts) > 1 and (pts[-1].get("out") or pts[0].get("in")):
+                parts.append(seg(pts[-1], pts[0]))
+            parts.append("Z")
+    return "".join(parts)
+
+
+def bbox_of(path):
+    pts = [p for sp in (path or {}).get("subpaths", []) for p in sp.get("points", [])]
+    if not pts:
+        return None
+    xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# ---------- изображения ----------
+
+def min_area_rect(pts):
+    best = None
+    for i in range(0, 720):
+        th = math.radians(i * 0.25)
+        c, sn = math.cos(th), math.sin(th)
+        xs = [p[0] * c + p[1] * sn for p in pts]
+        ys = [-p[0] * sn + p[1] * c for p in pts]
+        w = max(xs) - min(xs); h = max(ys) - min(ys)
+        if best is None or w * h < best[0]:
+            best = (w * h, th, w, h, min(xs), min(ys))
+    _, th, w, h, xmin, ymin = best
+    return th, w, h, xmin, ymin
+
+
+def frame_rect(pts):
+    """Рамка: ъгъл в [0,180), ширина = дългата страна, котва = ъгъл на проекцията."""
+    th, rw, rh, xmin, ymin = min_area_rect(pts)
+    if rw < rh:
+        th += math.pi / 2
+    while th >= math.pi:
+        th -= math.pi
+    while th < 0:
+        th += math.pi
+    c, sn = math.cos(th), math.sin(th)
+    xs = [p[0] * c + p[1] * sn for p in pts]
+    ys = [-p[0] * sn + p[1] * c for p in pts]
+    return th, max(xs) - min(xs), max(ys) - min(ys), min(xs), min(ys)
+
+
+def fill_colour(d, record_offset):
+    """Плътният цвят на обекта (RGBA в block A), или None."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        rec = sec[record_offset:]
+        size = struct.unpack_from('<I', rec, 2)[0]
+        body = rec[5:5 + size - 4]
+    except Exception:
+        return None
+    i = 0
+    while i < len(body) - 8:
+        try:
+            n = struct.unpack_from('<I', body, i)[0]
+        except Exception:
+            break
+        if 2 <= n <= 32 and i + 4 + n < len(body) and re.fullmatch(rb'[ -~]+', body[i + 4:i + 4 + n]):
+            t = body[i + 4 + n]
+            if t == 5:
+                ln = struct.unpack_from('<I', body, i + 5 + n)[0]
+                if ln < 4096:
+                    i += 9 + n + ln
+                    continue
+            if t == 1 and i + 5 + n + 16 <= len(body):
+                r, g, b, a = struct.unpack_from('<4f', body, i + 5 + n)
+                if all(0 <= v <= 1.0001 for v in (r, g, b, a)) and a > 0.02:
+                    col = "#%02X%02X%02X" % (round(r * 255), round(g * 255), round(b * 255))
+                    return (col, a)
+            i += 5 + n
+            continue
+        i += 1
+    return None
+
+
+def preview_fit(png, shapes):
+    """Превю -> (numpy rgb, (мащаб, отместване)) за сверка на ориентацията."""
+    try:
+        import numpy as np
+        from io import BytesIO
+        from PIL import Image
+    except Exception:
+        return None, None
+    ib = ink_bbox("png", png)
+    if not ib:
+        return None, None
+    try:
+        arr = np.asarray(Image.open(BytesIO(png)).convert("RGB")).astype(float)
+    except Exception:
+        return None, None
+    boxes = [bbox_of(s.get("path")) for s in shapes]
+    boxes = [b for b in boxes if b]
+    if not boxes:
+        return None, None
+    ix0, iy0, ix1, iy1 = ib
+    iw, ih = ix1 - ix0, iy1 - iy0
+    bx0 = min(b[0] for b in boxes); by0 = min(b[1] for b in boxes)
+    bx1 = max(b[2] for b in boxes); by1 = max(b[3] for b in boxes)
+    if iw <= 0 or ih <= 0 or bx1 <= bx0 or by1 <= by0:
+        return None, None
+    sc = (bx1 - bx0) / iw if iw >= ih else (by1 - by0) / ih
+    return arr, (1.0 / sc, (bx0 + bx1) / 2.0 - (ix0 + iw / 2.0) * sc,
+                 (by0 + by1) / 2.0 - (iy0 + ih / 2.0) * sc)
+
+
+def layout_score(pts, dims, blob, geo, prev, pmap):
+    """NCC между картинката, сложена по geo, и превюто."""
+    import numpy as np
+    from io import BytesIO
+    from PIL import Image
+    try:
+        img = np.asarray(Image.open(BytesIO(blob)).convert("RGB")).astype(float)
+    except Exception:
+        return -1.0
+    ih_i, iw_i = img.shape[:2]
+    xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    step = max((x1 - x0) / 16.0, (y1 - y0) / 16.0, 0.8)
+    gx = np.arange(x0, x1 + 1e-6, step); gy = np.arange(y0, y1 + 1e-6, step)
+    GX, GY = np.meshgrid(gx, gy)
+    GX = GX.ravel(); GY = GY.ravel()
+    sc_p, ox, oy = pmap
+    pxx = GX * sc_p + ox; pyy = GY * sc_p + oy
+    H, W = prev.shape[:2]
+    ok = (pxx >= 0) & (pxx < W) & (pyy >= 0) & (pyy < H)
+    if ok.sum() < 40:
+        return -1.0
+    target = prev[np.clip(pyy, 0, H - 1).astype(int)[ok], np.clip(pxx, 0, W - 1).astype(int)[ok]]
+    rps, pys = GX[ok], GY[ok]
+    if geo[0] == "box":
+        bx0, by0, bx1, by1 = geo[1]
+        u = (rps - bx0) / max(1e-6, (bx1 - bx0)) * iw_i
+        v = (pys - by0) / max(1e-6, (by1 - by0)) * ih_i
+    else:
+        th, rw, xmin, ymin = geo[1]
+        c, sn = math.cos(th), math.sin(th)
+        Ox = xmin * c - ymin * sn; Oy = xmin * sn + ymin * c
+        sc = rw / float(dims[0])
+        dx = rps - Ox; dy = pys - Oy
+        u = (dx * c + dy * sn) / sc
+        v = (-dx * sn + dy * c) / sc
+    inside = (u >= 0) & (u < iw_i) & (v >= 0) & (v < ih_i)
+    if inside.sum() < 40:
+        return -1.0
+    samp = img[np.clip(v, 0, ih_i - 1).astype(int)[inside], np.clip(u, 0, iw_i - 1).astype(int)[inside]]
+    a = samp.ravel(); b = target[inside].ravel()
+    a = a - a.mean(); b = b - b.mean()
+    d = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
+    return float((a * b).sum() / d) if d > 0 else -1.0
+
+
+def group_angles(d):
+    """Ъгли на груповите трансформации в документа: [(отместване, ъгъл rad)]."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+    except Exception:
+        return []
+    out = []
+    for p in range(13, len(sec) - 40):
+        try:
+            m = struct.unpack_from('<9f', sec, p)
+        except Exception:
+            break
+        if abs(m[6]) > 1e-6 or abs(m[7]) > 1e-6 or abs(m[8] - 1) > 1e-6:
+            continue
+        sc = math.hypot(m[0], m[3])
+        if abs(sc - 1.0) > 1e-3:
+            continue
+        if abs(m[0] * m[4] - m[3] * m[1] - 1.0) > 1e-3:
+            continue
+        ang = math.atan2(m[3], m[0])
+        if abs(ang) > 0.05:
+            out.append((p, ang))
+    return out
+
+
+def sh_signature(sh):
+    m = sh.get("matrix") or [0, 0, 0, 0, 0, 0]
+    n = sum(len(sp.get("points", [])) for sp in (sh.get("path") or {}).get("subpaths", []))
+    return (round(m[0], 4), round(m[1], 4), round(m[3], 4), round(m[4], 4), n)
+
+
+def object_size(d, record_offset):
+    """Размерът на обекта на страницата от 65-те байта (полуразмери), или None."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        size = struct.unpack_from('<I', sec, record_offset + 2)[0]
+        a_end = record_offset + 2 + size
+        ext = struct.unpack_from('<4f', sec, a_end + 44)
+        w = 2 * abs(ext[0]); h = 2 * abs(ext[3])
+        if 0.5 < w < 2000 and 0.5 < h < 2000:
+            return (w, h)
+    except Exception:
+        return None
+    return None
+
+
+def instance_matrices(d):
+    """Матриците на копията (групите): [(отместване, 9 float)] по ред във файла."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+    except Exception:
+        return []
+    out = []
+    for p in range(13, len(sec) - 40):
+        try:
+            m = struct.unpack_from('<9f', sec, p)
+        except Exception:
+            break
+        if not all(math.isfinite(v) for v in m):
+            continue
+        if abs(m[6]) > 1e-6 or abs(m[7]) > 1e-6 or abs(m[8] - 1) > 1e-6:
+            continue
+        if abs(math.hypot(m[0], m[1]) - 1.0) > 1e-3:
+            continue
+        if abs(m[0] - m[4]) > 1e-3 or abs(m[1] + m[3]) > 1e-3:
+            continue
+        if abs(m[0] - 1) < 1e-4 and abs(m[1]) < 1e-4:
+            continue
+        out.append((p, m))
+    return out
+
+
+def _bez(p0, p1, p2, p3, t):
+    u = 1 - t
+    return (u*u*u*p0[0] + 3*u*u*t*p1[0] + 3*u*t*t*p2[0] + t*t*t*p3[0],
+            u*u*u*p0[1] + 3*u*u*t*p1[1] + 3*u*t*t*p2[1] + t*t*t*p3[1])
+
+
+def _extrema(a, b, c):
+    """Корени на производната на 1D кубична крива (a,b,c са коефициентите на t^3,t^2,t)."""
+    out = []
+    A = 3*a; B = 2*b; C = c
+    if abs(A) < 1e-12:
+        if abs(B) > 1e-12:
+            out.append(-C / B)
+    else:
+        disc = B*B - 4*A*C
+        if disc >= 0:
+            sq = math.sqrt(disc)
+            out.append((-B + sq) / (2*A)); out.append((-B - sq) / (2*A))
+    return [t for t in out if 0 < t < 1]
+
+
+def frame_bbox(shape, G):
+    """Точен обхват на контура в координатите на копието (с кривите)."""
+    gi = [G[0], G[1], G[2], G[3], G[4], G[5]]
+    det = gi[0]*gi[4] - gi[1]*gi[3]
+    if abs(det) < 1e-12:
+        return None
+    ia, ib = gi[4]/det, -gi[1]/det
+    ic, idd = -gi[3]/det, gi[0]/det
+    ie = -(ia*gi[2] + ib*gi[5]); iff = -(ic*gi[2] + idd*gi[5])
+
+    def pt(x, y):
+        return (ia*x + ib*y + ie, ic*x + idd*y + iff)
+
+    def vec(dx, dy):
+        return (ia*dx + ib*dy, ic*dx + idd*dy)
+
+    xs, ys = [], []
+    for sp in (shape.get("path") or {}).get("subpaths", []):
+        pts = sp.get("points") or []
+        if not pts:
+            continue
+        n = len(pts)
+        base = [pt(p["x"], p["y"]) for p in pts]
+        for p in base:
+            xs.append(p[0]); ys.append(p[1])
+        last = n if sp.get("closed") else n - 1
+        for i in range(last):
+            a = pts[i]; b2 = pts[(i + 1) % n]
+            pa = base[i]; pb = base[(i + 1) % n]
+            ha = a.get("out"); hb = b2.get("in")
+            c1 = (pa[0] + vec(*ha)[0], pa[1] + vec(*ha)[1]) if ha else pa
+            c2 = (pb[0] + vec(*hb)[0], pb[1] + vec(*hb)[1]) if hb else pb
+            for dim, arr in ((0, xs), (1, ys)):
+                p0, p1, p2, p3 = pa[dim], c1[dim], c2[dim], pb[dim]
+                a3 = -p0 + 3*p1 - 3*p2 + p3
+                a2 = 3*p0 - 6*p1 + 3*p2
+                a1 = -3*p0 + 3*p1
+                for t in _extrema(a3, a2, a1):
+                    arr.append(_bez(pa, c1, c2, pb, t)[dim])
+    if not xs or not ys:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def image_transform(shape, G, iw, ih):
+    """Матрица картинка->страница по правилото: G · обхват(G⁻¹ · контур)."""
+    bb = frame_bbox(shape, G)
+    if not bb:
+        return None
+    xmin, ymin, xmax, ymax = bb
+    if xmax - xmin <= 1e-6 or ymax - ymin <= 1e-6:
+        return None
+    sx = (xmax - xmin) / float(iw)
+    sy = (ymax - ymin) / float(ih)
+    # S: картинка (px) -> рамка, после G
+    # SVG ред: matrix(a,b,c,d,e,f), където x' = a*u + c*v + e, y' = b*u + d*v + f
+    return [G[0]*sx, G[3]*sx, G[1]*sy, G[4]*sy,
+            G[0]*xmin + G[1]*ymin + G[2], G[3]*xmin + G[4]*ymin + G[5]]
+
+
+def mostly_off_page(tr6, iw, ih, page_w, page_h):
+    """Дали правоъгълникът на картинката е основно извън страницата."""
+    if not page_w or not page_h:
+        return False
+    a, b, c, d, e, f = tr6
+    xs, ys = [], []
+    for u, v in ((0, 0), (iw, 0), (iw, ih), (0, ih)):
+        xs.append(a * u + c * v + e)
+        ys.append(b * u + d * v + f)
+    x0, x1 = min(xs), max(xs); y0, y1 = min(ys), max(ys)
+    area = max(1e-9, (x1 - x0) * (y1 - y0))
+    ox = max(0.0, min(x1, page_w) - max(x0, 0.0))
+    oy = max(0.0, min(y1, page_h) - max(y0, 0.0))
+    return (ox * oy) / area < 0.10
+
+
+def jpeg_len(b, start):
+    i = start + 2
+    while i < len(b) - 1:
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if m == 0xD9:
+            return i + 2 - start
+        if m == 0xDA:
+            i += 2
+            while i < len(b) - 1:
+                if b[i] == 0xFF and b[i + 1] == 0xD9:
+                    return i + 2 - start
+                if b[i] == 0xFF and (b[i + 1] == 0 or 0xD0 <= b[i + 1] <= 0xD7):
+                    i += 2
+                    continue
+                i += 1
+            return len(b) - start
+        ln = struct.unpack_from('>H', b, i + 2)[0]
+        if ln < 2:
+            return len(b) - start
+        i += 2 + ln
+    return len(b) - start
+
+
+def _key(blob_ctx, at):
+    head = blob_ctx[max(0, at - 700):at]
+    k = re.search(rb'[0-9a-f]{32}', head)
+    if k:
+        return ("hex", k.group(0).decode())
+    n = re.search(rb'[0-9A-Za-z_.\-]{0,90}[0-9A-Za-z_\-]\.(?:jpg|png)_\d+', head)
+    if n:
+        return ("name", n.group(0).decode('latin1'))
+    return None
+
+
+def store_images(d):
+    out = []
+    try:
+        s0, s1 = struct.unpack_from('<2Q', d, 0x10)
+        sec = d[0x400 + s0:0x400 + s0 + s1]
+        i = 0
+        while True:
+            a = sec.find(SIG, i)
+            if a < 0:
+                break
+            b = sec.find(END, a)
+            if b < 0:
+                break
+            out.append(dict(kind="png", blob=sec[a:b + 8], key=_key(sec, a)))
+            i = b + 8
+        p = 0
+        while True:
+            a = sec.find(b'\xff\xd8\xff', p)
+            if a < 0:
+                break
+            n = jpeg_len(sec, a)
+            if n <= 0:
+                break
+            out.append(dict(kind="jpeg", blob=sec[a:a + n], key=_key(sec, a)))
+            p = a + max(n, 3)
+    except Exception:
+        pass
+    return out
+
+
+def shape_refs(d, shapes):
+    refs = {}
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        offs = sorted(s["recordOffset"] for s in shapes)
+        for i, off in enumerate(offs):
+            end = offs[i + 1] if i + 1 < len(offs) else len(sec)
+            body = sec[off:end]
+            k = re.search(rb'[0-9a-f]{32}', body[:400])
+            n = re.search(rb'[0-9A-Za-z_.\-]{0,90}[0-9A-Za-z_\-]\.(?:jpg|png)_\d+', body[:800])
+            if k:
+                refs[off] = ("hex", k.group(0).decode())
+            elif n:
+                refs[off] = ("name", n.group(0).decode('latin1'))
+    except Exception:
+        pass
+    return refs
+
+
+def img_dims(kind, blob):
+    try:
+        if kind == "png":
+            return struct.unpack('>II', blob[16:24])
+        i = 2
+        while i < len(blob) - 9:
+            if blob[i] == 0xFF and blob[i + 1] in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack_from('>HH', blob, i + 5)
+                return w, h
+            if blob[i] != 0xFF:
+                i += 1
+                continue
+            i += 2 + max(struct.unpack_from('>H', blob, i + 2)[0], 2)
+    except Exception:
+        pass
+    return None
+
+
+def ink_bbox(kind, blob):
+    from io import BytesIO
+    try:
+        import numpy as np
+        from PIL import Image
+        im = Image.open(BytesIO(blob)).convert("RGB")
+        a = np.asarray(im).astype(int)
+        m = a.sum(2) < 735
+        if not m.any():
+            return (0, 0, im.size[0], im.size[1])
+        ys, xs = np.nonzero(m)
+        return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+    except Exception:
+        return None
+
+
+def white_bg(kind, blob):
+    from io import BytesIO
+    try:
+        import numpy as np
+        from PIL import Image
+        im = Image.open(BytesIO(blob)).convert("RGB")
+        a = np.asarray(im).astype(int)
+        b = np.concatenate([a[0, :], a[-1, :], a[:, 0], a[:, -1]])
+        return float((b.sum(1) > 735).mean()) >= 0.90
+    except Exception:
+        return False
+
+
+class Studio3Input(InputExtension):
+    def load(self, stream):
+        node = shutil.which('node') or shutil.which('nodejs')
+        if not node:
+            raise inkex.AbortExtension('Node.js не е намерен')
+        data = stream.read()
+        tmp = tempfile.mkdtemp()
+        try:
+            src = os.path.join(tmp, 'in.studio3')
+            with open(src, 'wb') as fh:
+                fh.write(data)
+            jf = os.path.join(tmp, 'doc.json')
+            ef = os.path.join(tmp, 'err.txt')
+            # stdout към файл: CLI-ят вика process.exit() и при тръба губи буфера
+            with open(jf, 'wb') as fh, open(ef, 'wb') as eh:
+                r = subprocess.run([node, CLI, '--json', src], stdout=fh, stderr=eh)
+            if r.returncode != 0 or os.path.getsize(jf) == 0:
+                with open(ef, 'rb') as eh:
+                    raise inkex.AbortExtension('studio3svg: ' + eh.read().decode('utf-8', 'replace')[:1500])
+            with open(jf, 'rb') as fh:
+                doc = json.loads(fh.read().decode('utf-8', 'replace'))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        page = doc.get("page") or {}
+        W = float(page.get("widthMm") or 210)
+        H = float(page.get("heightMm") or 297)
+        shapes = doc.get("shapes", [])
+        images = store_images(data)
+        refs = shape_refs(data, shapes)
+
+        root = inkex.load_svg(
+            '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink" width="%gmm" height="%gmm" '
+            'viewBox="0 0 %g %g"/>' % (W, H, W, H)).getroot()
+
+        # --- кои обекти могат да получат своята картинка ---
+        plan = []
+        for s in shapes:
+            ref = refs.get(s["recordOffset"])
+            if not ref:
+                continue
+            match = None
+            for im in images:
+                k = im.get("key")
+                if k == ref or (k and ref[1] in k[1]) or (k and k[1] in ref[1]):
+                    match = im
+                    break
+            if not match:
+                continue
+            bb = bbox_of(s.get("path"))
+            dims = img_dims(match["kind"], match["blob"])
+            ib = ink_bbox(match["kind"], match["blob"])
+            if not bb or not dims or not ib:
+                continue
+            aw = (bb[2] - bb[0]) / (bb[3] - bb[1])
+            ai = (ib[2] - ib[0]) / (ib[3] - ib[1])
+            if ai <= 0:
+                continue
+            pts2 = [p for sp in (s.get("path") or {}).get("subpaths", []) for p in sp.get("points", [])]
+            th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
+            ok_box = 0.72 <= (aw / ai) <= 1.38
+            ok_rect = 0.72 <= (rw_r / rh_r) / ai <= 1.38 or 0.72 <= (rw_r / rh_r) * ai <= 1.38
+            if not (ok_box or ok_rect):
+                continue           # рамката не следва картинката -> превю
+            # мащабът е по СЪДЪРЖАНИЕТО: то покрива контура, а белите полета
+            # на картинката остават извън подрязването
+            plan.append((s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, len(pts2)))
+
+        n_refs = sum(1 for s in shapes if refs.get(s["recordOffset"]))
+        use_preview = False  # превюто не се показва
+
+        # превюто се ползва само за да изберем вярната ориентация на картинките
+        prev_img, pmap = (None, None)
+        try:
+            _s0, _s1, _s2 = struct.unpack_from('<3Q', data, 0x10)
+            _ch = data[0x400 + _s0 + _s1:0x400 + _s0 + _s1 + _s2]
+            _a = _ch.find(b'\x89PNG\r\n\x1a\n')
+            if _a >= 0:
+                _b = _ch.find(b'IEND\xaeB`\x82', _a)
+                if _b > 0:
+                    prev_img, pmap = preview_fit(_ch[_a:_b + 8], shapes)
+        except Exception:
+            prev_img, pmap = (None, None)
+
+        # плътни цветове (запълнени обекти) — под изображенията
+        filled = {}
+        white_fill = {}
+        fill_alpha = {}
+        for s0_ in shapes:
+            cf = fill_colour(data, s0_["recordOffset"])
+            if not cf:
+                continue
+            c, al = cf
+            if c == "#FFFFFF" and al >= 0.999:
+                white_fill[s0_["recordOffset"]] = c
+            else:
+                filled[s0_["recordOffset"]] = c
+                fill_alpha[s0_["recordOffset"]] = al
+        def _area(sh):
+            sp = (sh.get("path") or {}).get("subpaths") or []
+            pts = [p for x in sp for p in x.get("points", [])]
+            if len(pts) < 3:
+                return None
+            xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        def _nested_white(sh):
+            bx = _area(sh)
+            if not bx:
+                return False
+            area = (bx[2] - bx[0]) * (bx[3] - bx[1])
+            for o in shapes:
+                if o is sh:
+                    continue
+                ob = _area(o)
+                if not ob:
+                    continue
+                oa = (ob[2] - ob[0]) * (ob[3] - ob[1])
+                if oa > area and ob[0] <= bx[0] + 0.01 and ob[1] <= bx[1] + 0.01 \
+                   and ob[2] >= bx[2] - 0.01 and ob[3] >= bx[3] - 0.01:
+                    return True
+            return False
+
+        white_boxes = []
+        for s0_ in shapes:
+            if white_fill.get(s0_["recordOffset"]) and _nested_white(s0_):
+                filled[s0_["recordOffset"]] = "#FFFFFF"
+                wb = _area(s0_)
+                if wb:
+                    white_boxes.append(wb)
+
+        if filled:
+            lay_c = inkex.Layer.new('Цветове')
+            lay_c.set('style', 'stroke:none;fill-rule:evenodd')
+            for s0_ in shapes:
+                c = filled.get(s0_["recordOffset"])
+                if not c:
+                    continue
+                dd = path_data(s0_.get("path") or {})
+                if not dd:
+                    continue
+                pp = inkex.etree.SubElement(lay_c, inkex.addNS('path', 'svg'))
+                pp.set('d', dd)
+                pp.set('fill', c)
+                al = fill_alpha.get(s0_["recordOffset"], 1.0)
+                if al < 0.999:
+                    pp.set('fill-opacity', '%.4f' % al)
+            root.append(lay_c)
+
+        n_filled = sum(1 for sh in shapes if fill_colour(data, sh["recordOffset"]))
+        inst = instance_matrices(data)
+        inst_of = {}
+        for sh in shapes:
+            if not refs.get(sh["recordOffset"]):
+                continue
+            off = sh["recordOffset"]
+            after = [x for x in inst if x[0] > off]
+            if after:
+                inst_of[off] = min(after, key=lambda x: x[0])[1]
+            elif inst:
+                inst_of[off] = max(inst, key=lambda x: x[0])[1]
+        g_angles = group_angles(data)
+        dup_sigs = {}
+        for _s in shapes:
+            _sig = sh_signature(_s)
+            dup_sigs[_sig] = dup_sigs.get(_sig, 0) + 1
+        frame_ds = []
+        if plan:
+            layer = inkex.Layer.new('Изображения (пълна резолюция)')
+            for i, (s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, npts) in enumerate(plan):
+                d = path_data(s.get("path") or {})
+                if not d:
+                    continue
+                bx0, by0, bx1, by1 = bb
+                ix0, iy0, ix1, iy1 = ib
+                iw, ih = ix1 - ix0, iy1 - iy0
+                if iw <= 0 or ih <= 0 or bx1 <= bx0 or by1 <= by0:
+                    continue
+                sx = (bx1 - bx0) / iw
+                sy = (by1 - by0) / ih
+                ang = abs(((math.degrees(th_r) + 45) % 90) - 45)
+                # завъртаме, когато: формата е (почти) правоъгълник, ИЛИ рамката пасва
+                # значително по-добре на картинката от правоъгълния обхват
+                box_asp = (bb[2] - bb[0]) / max(1e-6, bb[3] - bb[1])
+                rect_asp = rw_r / max(1e-6, rh_r)
+                img_asp = dims[0] / float(dims[1])
+                fits_rect = abs(rect_asp / img_asp - 1) <= 0.05 and abs(box_asp / img_asp - 1) > 0.20
+                use_rect = ang > 15.0 and (npts <= 10 or fits_rect)
+                Gm = inst_of.get(s["recordOffset"])
+                if Gm is None:
+                    mat = s.get("matrix") or []
+                    if len(mat) >= 9:
+                        Gm = mat[:6]
+                elif len(Gm) >= 9:
+                    Gm = Gm[:6]
+                if Gm is not None:
+                    tr6 = image_transform(s, Gm, iw, ih)
+                    # правоъгълна рамка + илюстрация от вектори => картинката е референция
+                    if npts <= 4 and n_filled >= 5:
+                        continue
+                    if tr6 and all(math.isfinite(v) for v in tr6):
+                        a_m, b_m, c_m, d_m, tx_m, ty_m = tr6
+                        tx_m -= a_m * ix0 + c_m * iy0
+                        ty_m -= b_m * ix0 + d_m * iy0
+                        frame_ds.append(d)
+                        cid = "clip%04d" % i
+                        cp = inkex.etree.SubElement(root, inkex.addNS('clipPath', 'svg'))
+                        cp.set('id', cid)
+                        cp.set('clipPathUnits', 'userSpaceOnUse')
+                        ph = inkex.etree.SubElement(cp, inkex.addNS('path', 'svg'))
+                        ph.set('d', d)
+                        g = inkex.etree.SubElement(layer, inkex.addNS('g', 'svg'))
+                        g.set('clip-path', 'url(#%s)' % cid)
+                        im_el = inkex.etree.SubElement(g, inkex.addNS('image', 'svg'))
+                        im_el.set('x', '0'); im_el.set('y', '0')
+                        im_el.set('width', str(dims[0])); im_el.set('height', str(dims[1]))
+                        im_el.set('preserveAspectRatio', 'none')
+                        im_el.set('transform', 'matrix(%.6f,%.6f,%.6f,%.6f,%.4f,%.4f)' % (
+                            a_m, b_m, c_m, d_m, tx_m, ty_m))
+                        mime = "image/png" if match["kind"] == "png" else "image/jpeg"
+                        im_el.set(inkex.addNS('href', 'xlink'),
+                                  'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+                        continue
+
+                # ъгъл от групата — само когато обектът е едно от копия
+                g_ang = None
+                if dup_sigs.get(sh_signature(s)):
+                    for (goff, gang) in g_angles:
+                        if goff > s["recordOffset"]:
+                            g_ang = gang
+                            break
+                if use_rect:
+                    sc = rw_r / float(dims[0])
+                    c_r, sn_r = math.cos(th_r), math.sin(th_r)
+                    a_m, b_m, c_m, d_m = sc * c_r, sc * sn_r, -sc * sn_r, sc * c_r
+                    tx_m = xmin_r * c_r - ymin_r * sn_r
+                    ty_m = xmin_r * sn_r + ymin_r * c_r
+                else:
+                    # мащаб по СЪДЪРЖАНИЕТО: то покрива рамката, а полетата на
+                    # картинката остават извън подрязването
+                    osz = object_size(data, s["recordOffset"])
+                    if osz:
+                        hmm = osz[1]
+                        wmm = osz[0]
+                    else:
+                        hmm = rh_r
+                        wmm = hmm * (iw / float(ih))
+                    ccx = (bx0 + bx1) / 2.0
+                    ccy = (by0 + by1) / 2.0
+                    k = wmm / float(iw)
+                    if g_ang is None:
+                        a_m, b_m, c_m, d_m = k, 0.0, 0.0, k
+                    else:
+                        ca, sa = math.cos(g_ang), math.sin(g_ang)
+                        a_m, b_m, c_m, d_m = k * ca, k * sa, -k * sa, k * ca
+                    tx_m = ccx - (a_m * (ix0 + iw / 2.0) + c_m * (iy0 + ih / 2.0))
+                    ty_m = ccy - (b_m * (ix0 + iw / 2.0) + d_m * (iy0 + ih / 2.0))
+                frame_ds.append(d)
+                cid = "clip%04d" % i
+                cp = inkex.etree.SubElement(root, inkex.addNS('clipPath', 'svg'))
+                cp.set('id', cid)
+                cp.set('clipPathUnits', 'userSpaceOnUse')
+                ph = inkex.etree.SubElement(cp, inkex.addNS('path', 'svg'))
+                ph.set('d', d)
+                g = inkex.etree.SubElement(layer, inkex.addNS('g', 'svg'))
+                g.set('clip-path', 'url(#%s)' % cid)
+                im_el = inkex.etree.SubElement(g, inkex.addNS('image', 'svg'))
+                im_el.set('x', '0'); im_el.set('y', '0')
+                im_el.set('width', str(dims[0])); im_el.set('height', str(dims[1]))
+                im_el.set('preserveAspectRatio', 'none')
+                if not all(math.isfinite(v) for v in (a_m, b_m, c_m, d_m, tx_m, ty_m)):
+                    continue
+                im_el.set('transform', 'matrix(%.6f,%.6f,%.6f,%.6f,%.4f,%.4f)' % (
+                    a_m, b_m, c_m, d_m, tx_m, ty_m))
+                mime = "image/png" if match["kind"] == "png" else "image/jpeg"
+                im_el.set(inkex.addNS('href', 'xlink'),
+                          'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+            root.append(layer)
+
+        # --- контури за рязане ---
+        # Затворени контури, които са вложени в друг голям затворен контур, не се режат
+        # (това са очертанията на картинките, не линии за рязане). Малките отвори остават.
+        def _closed_area(sh):
+            sp = (sh.get("path") or {}).get("subpaths") or []
+            if not sp or not all(x.get("closed") for x in sp):
+                return None
+            pts = [p for x in sp for p in x.get("points", [])]
+            if len(pts) < 3:
+                return None
+            xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+
+        # вложеност се смята само между кандидатите за рязане, иначе истинският
+        # контур изчезва, защото е вътре в запълнената форма
+        boxes = []
+        for sh in shapes:
+            if refs.get(sh["recordOffset"]) or filled.get(sh["recordOffset"]):
+                continue
+            bx = _closed_area(sh)
+            if bx:
+                boxes.append((bx, (bx[2] - bx[0]) * (bx[3] - bx[1])))
+
+        def _inner_of_big(sh):
+            bx = _closed_area(sh)
+            if not bx:
+                return False
+            area = (bx[2] - bx[0]) * (bx[3] - bx[1])
+            if area <= 0:
+                return False
+            for ob, oa in boxes:
+                if oa > area and ob[0] <= bx[0] + 0.01 and ob[1] <= bx[1] + 0.01 \
+                   and ob[2] >= bx[2] - 0.01 and ob[3] >= bx[3] - 0.01:
+                    if area >= 0.30 * oa:
+                        return True
+            return False
+
+        cut = inkex.Layer.new('Контури')
+        cut.set('style', 'fill:none;stroke:#ff0000;stroke-width:0.1;stroke-linejoin:round')
+        for s in shapes:
+            # обектите с картинка са рамки на изображението, не линии за рязане;
+            # запълнените с цвят също не са контури
+            if refs.get(s["recordOffset"]) or filled.get(s["recordOffset"]):
+                continue
+            if _inner_of_big(s):
+                continue
+            d = path_data(s.get("path") or {})
+            if not d:
+                continue
+            p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
+            p.set('d', d)
+        root.append(cut)
+
+
+        # --- превю (когато не всичко е покрито с картинки) ---
+        if use_preview:
+            png = None
+            try:
+                s0, s1, s2 = struct.unpack_from('<3Q', data, 0x10)
+                ch = data[0x400 + s0 + s1:0x400 + s0 + s1 + s2]
+                a = ch.find(SIG)
+                if a >= 0:
+                    b = ch.find(END, a)
+                    if b > 0:
+                        png = ch[a:b + 8]
+            except Exception:
+                png = None
+            if png:
+                geom = (0.0, 0.0, W, H)
+                try:
+                    ib = ink_bbox("png", png)
+                    allb = [bbox_of(s.get("path")) for s in shapes]
+                    allb = [b for b in allb if b]
+                    if ib and allb:
+                        ix0, iy0, ix1, iy1 = ib
+                        iw, ih = ix1 - ix0, iy1 - iy0
+                        bx0 = min(b[0] for b in allb); by0 = min(b[1] for b in allb)
+                        bx1 = max(b[2] for b in allb); by1 = max(b[3] for b in allb)
+                        pw, ph = struct.unpack('>II', png[16:24])
+                        if iw > 0 and ih > 0 and bx1 > bx0 and by1 > by0:
+                            sc = (bx1 - bx0) / iw if iw >= ih else (by1 - by0) / ih
+                            cx = (bx0 + bx1) / 2.0; cy = (by0 + by1) / 2.0
+                            geom = (cx - (ix0 + iw / 2.0) * sc, cy - (iy0 + ih / 2.0) * sc,
+                                    pw * sc, ph * sc)
+                except Exception:
+                    pass
+                mask_id = None
+                if frame_ds:
+                    mask_id = "imgmask"
+                    mk = inkex.etree.SubElement(root, inkex.addNS('mask', 'svg'))
+                    mk.set('id', mask_id)
+                    mk.set('maskUnits', 'userSpaceOnUse')
+                    mk.set('x', '0'); mk.set('y', '0')
+                    mk.set('width', str(W)); mk.set('height', str(H))
+                    r = inkex.etree.SubElement(mk, inkex.addNS('rect', 'svg'))
+                    r.set('x', '0'); r.set('y', '0')
+                    r.set('width', str(W)); r.set('height', str(H))
+                    r.set('fill', '#ffffff')
+                    for fd in frame_ds:
+                        mp = inkex.etree.SubElement(mk, inkex.addNS('path', 'svg'))
+                        mp.set('d', fd)
+                        mp.set('fill', '#000000')
+                lay = inkex.Layer.new('Превю')
+                lay.set('sodipodi:insensitive', 'true')
+                el = inkex.etree.SubElement(lay, inkex.addNS('image', 'svg'))
+                el.set('x', '%.4f' % geom[0]); el.set('y', '%.4f' % geom[1])
+                el.set('width', '%.4f' % geom[2]); el.set('height', '%.4f' % geom[3])
+                el.set(inkex.addNS('href', 'xlink'),
+                       'data:image/png;base64,' + base64.b64encode(png).decode())
+                root.insert(0, lay)
+
+        import lxml.etree as ET
+        return ET.ElementTree(root)
+
+
+if __name__ == '__main__':
+    Studio3Input().run()

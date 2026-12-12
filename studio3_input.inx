@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<inkscape-extension xmlns="http://www.inkscape.org/namespace/inkscape/extension">
+  <name>Silhouette Studio (.studio3) Input</name>
+  <id>org.trankata.input.studio3</id>
+  <input>
+    <extension>.studio3</extension>
+    <mimetype>application/x-silhouette-studio3</mimetype>
+    <filetypename>Silhouette Studio (*.studio3)</filetypename>
+    <filetypetooltip>Silhouette Studio файл, конвертиран със studio3svg</filetypetooltip>
+  </input>
+  <script>
+    <command location="inx" interpreter="python">studio3_input.py</command>
+  </script>
+</inkscape-extension>
