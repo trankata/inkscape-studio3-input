@@ -20,7 +20,7 @@ import math
 import inkex
 from inkex.extensions import InputExtension
 
-CLI = os.environ.get('STUDIO3SVG') or os.path.expanduser('~/.local/share/studio3svg/bin/studio3svg.js')
+CLI = os.path.expanduser('~/.local/share/studio3svg/bin/studio3svg.js')
 SIG = b'\x89PNG\r\n\x1a\n'
 END = b'IEND\xaeB`\x82'
 
@@ -481,7 +481,10 @@ def ink_bbox(kind, blob):
     try:
         import numpy as np
         from PIL import Image
-        im = Image.open(BytesIO(blob)).convert("RGB")
+        im = Image.open(BytesIO(blob)).convert("RGBA")
+        # Transparent pixels are margins, not black artwork: composite on white.
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        im = Image.alpha_composite(bg, im).convert("RGB")
         a = np.asarray(im).astype(int)
         m = a.sum(2) < 735
         if not m.any():
