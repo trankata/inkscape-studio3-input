@@ -360,6 +360,18 @@ def _key(blob_ctx, at):
     return None
 
 
+def _img_name(sec, a):
+    """Име на изображението (напр. 'Горно.tiff_3751090771') преди данните му."""
+    try:
+        win = sec[max(0, a - 400):a]
+        hits = re.findall(rb'[0-9A-Za-z_.\-\x80-\xff]{2,120}_\d{5,}', win)
+        if hits:
+            return hits[-1].decode('utf-8', 'replace')
+    except Exception:
+        pass
+    return None
+
+
 def store_images(d):
     out = []
     try:
@@ -373,7 +385,8 @@ def store_images(d):
             b = sec.find(END, a)
             if b < 0:
                 break
-            out.append(dict(kind="png", blob=sec[a:b + 8], key=_key(sec, a)))
+            out.append(dict(kind="png", blob=sec[a:b + 8], key=_key(sec, a),
+                            name=_img_name(sec, a)))
             i = b + 8
         p = 0
         while True:
@@ -383,7 +396,8 @@ def store_images(d):
             n = jpeg_len(sec, a)
             if n <= 0:
                 break
-            out.append(dict(kind="jpeg", blob=sec[a:a + n], key=_key(sec, a)))
+            out.append(dict(kind="jpeg", blob=sec[a:a + n], key=_key(sec, a),
+                            name=_img_name(sec, a)))
             p = a + max(n, 3)
     except Exception:
         pass
@@ -401,6 +415,8 @@ def shape_refs(d, shapes):
             body = sec[off:end]
             k = re.search(rb'[0-9a-f]{32}', body[:400])
             n = re.search(rb'[0-9A-Za-z_.\-]{0,90}[0-9A-Za-z_\-]\.(?:jpg|png)_\d+', body[:800])
+            if not n:
+                n = re.search(rb'[0-9A-Za-z_.\-]{0,60}[0-9A-Za-z_\-]_\d{5,}', body[:800])
             if k:
                 refs[off] = ("hex", k.group(0).decode())
             elif n:
@@ -621,7 +637,9 @@ class Studio3Input(InputExtension):
             match = None
             for im in images:
                 k = im.get("key")
-                if k == ref or (k and ref[1] in k[1]) or (k and k[1] in ref[1]):
+                nm = im.get("name")
+                if k == ref or (k and ref[1] in k[1]) or (k and k[1] in ref[1]) \
+                   or (nm and ref[1] in nm) or (nm and nm in ref[1]):
                     match = im
                     break
             if not match:
@@ -708,45 +726,54 @@ class Studio3Input(InputExtension):
                 if wb:
                     white_boxes.append(wb)
 
-        if filled:
-            lay_c = inkex.Layer.new('Цветове')
-            lay_c.set('style', 'stroke:none;fill-rule:evenodd')
-            for s0_ in shapes:
-                c = filled.get(s0_["recordOffset"])
-                if not c:
-                    continue
-                dd = path_data(s0_.get("path") or {})
-                if not dd:
-                    continue
-                pp = inkex.etree.SubElement(lay_c, inkex.addNS('path', 'svg'))
-                pp.set('d', dd)
-                pp.set('fill', c)
-                al = fill_alpha.get(s0_["recordOffset"], 1.0)
-                if al < 0.999:
-                    pp.set('fill-opacity', '%.4f' % al)
-            root.append(lay_c)
+        # Цветовете и картинките се рисуват в реда на записите (долу -> горе),
+        # за да не се скрива текст/шейп, който в файла е над картинката.
+        content = inkex.Layer.new('Съдържание')
+        content.set('style', 'fill-rule:evenodd')
+        root.append(content)
+        _emitted = set()
 
-        n_filled = sum(1 for sh in shapes if fill_colour(data, sh["recordOffset"]))
+        def _emit_refills(until_off):
+            for _s in shapes:
+                _o = _s["recordOffset"]
+                if _o >= until_off:
+                    continue
+                if _o in _emitted or not filled.get(_o):
+                    continue
+                _dd = path_data(_s.get("path") or {})
+                if not _dd:
+                    continue
+                _pp = inkex.etree.SubElement(content, inkex.addNS('path', 'svg'))
+                _pp.set('d', _dd)
+                _pp.set('fill', filled[_o])
+                _al = fill_alpha.get(_o, 1.0)
+                if _al < 0.999:
+                    _pp.set('fill-opacity', '%.4f' % _al)
+                _emitted.add(_o)
+
+        n_filled = sum(1 for _s in shapes if fill_colour(data, _s["recordOffset"]))
         inst = instance_matrices(data)
         inst_of = {}
-        for sh in shapes:
-            if not refs.get(sh["recordOffset"]):
+        for _s in shapes:
+            if not refs.get(_s["recordOffset"]):
                 continue
-            off = sh["recordOffset"]
-            after = [x for x in inst if x[0] > off]
+            _off = _s["recordOffset"]
+            after = [x for x in inst if x[0] > _off]
             if after:
-                inst_of[off] = min(after, key=lambda x: x[0])[1]
+                inst_of[_off] = min(after, key=lambda x: x[0])[1]
             elif inst:
-                inst_of[off] = max(inst, key=lambda x: x[0])[1]
+                inst_of[_off] = max(inst, key=lambda x: x[0])[1]
         g_angles = group_angles(data)
         dup_sigs = {}
         for _s in shapes:
             _sig = sh_signature(_s)
             dup_sigs[_sig] = dup_sigs.get(_sig, 0) + 1
+
         frame_ds = []
         if plan:
-            layer = inkex.Layer.new('Изображения (пълна резолюция)')
+            layer = content
             for i, (s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, npts) in enumerate(plan):
+                _emit_refills(s["recordOffset"])
                 d = path_data(s.get("path") or {})
                 if not d:
                     continue
@@ -850,7 +877,7 @@ class Studio3Input(InputExtension):
                 mime = "image/png" if match["kind"] == "png" else "image/jpeg"
                 im_el.set(inkex.addNS('href', 'xlink'),
                           'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
-            root.append(layer)
+        _emit_refills(float('inf'))
 
         # --- контури за рязане ---
         # Затворени контури, които са вложени в друг голям затворен контур, не се режат
