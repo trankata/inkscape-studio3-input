@@ -299,6 +299,16 @@ def image_transform(shape, G, iw, ih):
     xmin, ymin, xmax, ymax = bb
     if xmax - xmin <= 1e-6 or ymax - ymin <= 1e-6:
         return None
+    # понякога картинката е по-голяма от контура и се подрязва от него:
+    # размерът ѝ тогава е 2× мащаба в собствената матрица на обекта
+    _mat = shape.get("matrix") or []
+    if len(_mat) >= 5:
+        _sw = 2.0 * abs(_mat[0]); _sh = 2.0 * abs(_mat[4])
+        _fw = xmax - xmin; _fh = ymax - ymin
+        if 0.5 * _fw < _sw < 4.0 * _fw and 0.5 * _fh < _sh < 4.0 * _fh:
+            _cx = (xmin + xmax) / 2.0; _cy = (ymin + ymax) / 2.0
+            xmin = _cx - _sw / 2.0; xmax = _cx + _sw / 2.0
+            ymin = _cy - _sh / 2.0; ymax = _cy + _sh / 2.0
     sx = (xmax - xmin) / float(iw)
     sy = (ymax - ymin) / float(ih)
     # S: картинка (px) -> рамка, после G
