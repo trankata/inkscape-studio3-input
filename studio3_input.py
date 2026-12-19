@@ -911,7 +911,8 @@ class Studio3Input(InputExtension):
             if not cf:
                 continue
             c, al = cf
-            if c == "#FFFFFF" and al >= 0.999:
+            _r = int(c[1:3], 16); _g = int(c[3:5], 16); _b = int(c[5:7], 16)
+            if min(_r, _g, _b) >= 0xF0 and al >= 0.999:
                 white_fill[s0_["recordOffset"]] = c
             else:
                 filled[s0_["recordOffset"]] = c
