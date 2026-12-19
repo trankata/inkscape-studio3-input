@@ -488,9 +488,32 @@ def fill_placement(d, record_offset, shape, ref_name, dims=None):
     if abs(p6) > 1e-4 or abs(p7) > 1e-4 or abs(p8 - 1) > 1e-4:
         return None
     # An identity pattern means the image is already in the object's local
-    # (pixel) coordinates; keep the existing image-fit path for those.
+    # (pixel) coordinates.  When T maps the image pixels onto the frame size,
+    # T itself is the exact placement (this keeps e.g. an even white margin
+    # inside an offset cut line); otherwise keep the old image-fit path.
     if abs(p0 - 1) < 1e-4 and abs(p1) < 1e-4 and abs(p2) < 1e-4 and \
        abs(p3) < 1e-4 and abs(p4 - 1) < 1e-4 and abs(p5) < 1e-4:
+        if dims and dims[0] > 0 and dims[1] > 0:
+            _bb = bbox_of(shape.get("path"))
+            if _bb:
+                _fw = _bb[2] - _bb[0]; _fh = _bb[3] - _bb[1]
+                _xs = [a * u + b * v + tx for u in (0, dims[0]) for v in (0, dims[1])]
+                _ys = [c * u + dd * v + ty for u in (0, dims[0]) for v in (0, dims[1])]
+                _sw = max(_xs) - min(_xs); _sh = max(_ys) - min(_ys)
+                _mat = shape.get("matrix") or []
+                _same = len(_mat) >= 6 and all(
+                    abs(_t - _m) < 1e-3 * (1.0 + abs(_m))
+                    for _t, _m in zip((a, b, tx, c, dd, ty), _mat[:6])
+                ) if False else None
+                # приемаме T само ако обектът не е местен от създаването си
+                # (T съвпада със записаната матрица) и рамката съвпада по размер
+                if len(_mat) >= 6:
+                    _vals = (a, b, tx, c, dd, ty)
+                    _same = all(abs(_t - _m) < 1e-3 * (1.0 + abs(_m))
+                                for _t, _m in zip(_vals, _mat[:6]))
+                if _same and _fw > 0 and _fh > 0 and \
+                   0.85 <= _sw / _fw <= 1.15 and 0.85 <= _sh / _fh <= 1.15:
+                    return [a, c, b, dd, tx, ty]
         return None
     # Понякога шаблонът е в пикселни единици (мащаб ~1, отместване ±W/2),
     # а локалният контур е нормализиран в [-1,1] — тогава го нормализираме.
