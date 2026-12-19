@@ -934,6 +934,7 @@ class Studio3Input(InputExtension):
 
         cut = inkex.Layer.new('Контури')
         cut.set('style', 'fill:none;stroke:#ff0000;stroke-width:0.1;stroke-linejoin:round')
+        _ncut = 0
         for s in shapes:
             # обектите с картинка са рамки на изображението, не линии за рязане;
             # запълнените с цвят също не са контури
@@ -946,6 +947,22 @@ class Studio3Input(InputExtension):
                 continue
             p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
             p.set('d', d)
+            _ncut += 1
+        if _ncut == 0:
+            # няма отделни линии за рязане — значи се реже очертанието на
+            # рамката на картинката (сламки, топерки и подобни)
+            for s in shapes:
+                if not refs.get(s["recordOffset"]):
+                    continue
+                _sp = (s.get("path") or {}).get("subpaths") or []
+                _n = sum(len(x.get("points", [])) for x in _sp)
+                if _n <= 4 and len(_sp) <= 1:
+                    continue          # обикновен правоъгълник не е контур за рязане
+                d = path_data(s.get("path") or {})
+                if not d:
+                    continue
+                p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
+                p.set('d', d)
         root.append(cut)
 
 
