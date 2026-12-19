@@ -654,8 +654,8 @@ class Studio3Input(InputExtension):
             th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
             ok_box = 0.72 <= (aw / ai) <= 1.38
             ok_rect = 0.72 <= (rw_r / rh_r) / ai <= 1.38 or 0.72 <= (rw_r / rh_r) * ai <= 1.38
-            if not (ok_box or ok_rect):
-                continue           # рамката не следва картинката -> превю
+            # (проверката за съотношение е премахната: при завъртени копия
+            # обхватът на рамката не пасва на картинката, но картинката си е за нея)
             # мащабът е по СЪДЪРЖАНИЕТО: то покрива контура, а белите полета
             # на картинката остават извън подрязването
             plan.append((s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, len(pts2)))
@@ -750,6 +750,17 @@ class Studio3Input(InputExtension):
 
         n_filled = sum(1 for _s in shapes if fill_colour(data, _s["recordOffset"]))
         inst = instance_matrices(data)
+        try:
+            _s0 = struct.unpack_from('<Q', data, 0x10)[0]
+            _sec = data[0x400:0x400 + _s0]
+            _shape_mx = set()
+            for _sh in shapes:
+                _o = _sh["recordOffset"]
+                _sz = struct.unpack_from('<I', _sec, _o + 2)[0]
+                _shape_mx.add(_o + 2 + _sz)
+            inst = [x for x in inst if x[0] not in _shape_mx]
+        except Exception:
+            pass
         inst_of = {}
         for _s in shapes:
             if not refs.get(_s["recordOffset"]):
@@ -822,6 +833,14 @@ class Studio3Input(InputExtension):
                         continue
 
                 # ъгъл от групата — само когато обектът е едно от копия
+                obj_rot = 0.0
+                obj_flip = 1.0
+                _mat = s.get("matrix") or []
+                if len(_mat) >= 5:
+                    _m00, _m01, _m10, _m11 = _mat[0], _mat[1], _mat[3], _mat[4]
+                    obj_rot = math.atan2(_m10, _m00)
+                    if _m00 * _m11 - _m01 * _m10 < 0:
+                        obj_flip = -1.0
                 g_ang = None
                 if dup_sigs.get(sh_signature(s)):
                     for (goff, gang) in g_angles:
@@ -847,11 +866,9 @@ class Studio3Input(InputExtension):
                     ccx = (bx0 + bx1) / 2.0
                     ccy = (by0 + by1) / 2.0
                     k = wmm / float(iw)
-                    if g_ang is None:
-                        a_m, b_m, c_m, d_m = k, 0.0, 0.0, k
-                    else:
-                        ca, sa = math.cos(g_ang), math.sin(g_ang)
-                        a_m, b_m, c_m, d_m = k * ca, k * sa, -k * sa, k * ca
+                    _ang_tot = obj_rot + (g_ang if g_ang is not None else 0.0)
+                    ca, sa = math.cos(_ang_tot), math.sin(_ang_tot)
+                    a_m, b_m, c_m, d_m = k * ca, k * sa, -k * sa * obj_flip, k * ca * obj_flip
                     tx_m = ccx - (a_m * (ix0 + iw / 2.0) + c_m * (iy0 + ih / 2.0))
                     ty_m = ccy - (b_m * (ix0 + iw / 2.0) + d_m * (iy0 + ih / 2.0))
                 frame_ds.append(d)
