@@ -987,7 +987,9 @@ class Studio3Input(InputExtension):
                 if new_tr and all(math.isfinite(v) for v in new_tr):
                     # правоъгълна рамка + илюстрация от вектори => картинката е референция
                     if npts <= 4 and n_filled >= 5:
-                        continue
+                        _bbp = bbox_of(s.get("path"))
+                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H:
+                            continue
                     frame_ds.append(d)
                     cid = "clip%04d" % i
                     cp = inkex.etree.SubElement(root, inkex.addNS('clipPath', 'svg'))
@@ -1014,7 +1016,9 @@ class Studio3Input(InputExtension):
                     tr6 = image_transform(s, Gm, iw, ih)
                     # правоъгълна рамка + илюстрация от вектори => картинката е референция
                     if npts <= 4 and n_filled >= 5:
-                        continue
+                        _bbp = bbox_of(s.get("path"))
+                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H:
+                            continue
                     if tr6 and all(math.isfinite(v) for v in tr6):
                         a_m, b_m, c_m, d_m, tx_m, ty_m = tr6
                         tx_m -= a_m * ix0 + c_m * iy0
