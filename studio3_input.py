@@ -317,6 +317,171 @@ def image_transform(shape, G, iw, ih):
             G[0]*xmin + G[1]*ymin + G[2], G[3]*xmin + G[4]*ymin + G[5]]
 
 
+def _point_records(block):
+    """The per-point records of the local outline embedded in block A.
+
+    Each point is: 01 <type> 00 00 00, anchor (x,y), two handle flags (each
+    optionally followed by a relative handle x,y), then 3 trailer bytes.
+    <type> + 1 is the total record size, which doubles as a checksum.
+    """
+    out = []
+    n = len(block)
+    for s in range(5, n - 8):
+        if block[s] != 1 or block[s + 2:s + 5] != b'\x00\x00\x00':
+            continue
+        t = block[s + 1]
+        if t not in (0x11, 0x19, 0x21):
+            continue
+        q = s + 5
+        try:
+            x, y = struct.unpack_from('<ff', block, q)
+            q += 8
+            for _ in range(2):
+                fl = block[q]
+                q += 1
+                if fl not in (0, 1):
+                    raise ValueError
+                if fl:
+                    q += 8
+            q += 3
+        except Exception:
+            continue
+        if q - s == t + 1:
+            out.append((x, y))
+    return out
+
+
+def _fit_affine(src, dst):
+    """Least-squares affine x'=a*x+b*y+tx, y'=c*x+d*y+ty; None if poor fit."""
+    n = len(src)
+    if n < 3 or n != len(dst):
+        return None
+    mx = sum(p[0] for p in src) / n
+    my = sum(p[1] for p in src) / n
+    Xm = sum(p[0] for p in dst) / n
+    Ym = sum(p[1] for p in dst) / n
+    sxx = sxy = syy = 0.0
+    bx1 = bx2 = by1 = by2 = 0.0
+    for (x, y), (X, Y) in zip(src, dst):
+        dx = x - mx
+        dy = y - my
+        dX = X - Xm
+        dY = Y - Ym
+        sxx += dx * dx
+        sxy += dx * dy
+        syy += dy * dy
+        bx1 += dx * dX
+        bx2 += dy * dX
+        by1 += dx * dY
+        by2 += dy * dY
+    det = sxx * syy - sxy * sxy
+    if abs(det) < 1e-18:
+        return None
+    a = (bx1 * syy - bx2 * sxy) / det
+    b = (-bx1 * sxy + bx2 * sxx) / det
+    c = (by1 * syy - by2 * sxy) / det
+    d = (-by1 * sxy + by2 * sxx) / det
+    tx = Xm - a * mx - b * my
+    ty = Ym - c * mx - d * my
+    for (x, y), (X, Y) in zip(src, dst):
+        if abs(a * x + b * y + tx - X) > 0.5 or \
+           abs(c * x + d * y + ty - Y) > 0.5:
+            return None
+    return [a, b, tx, c, d, ty]
+
+
+def pattern_matrix(d, record_offset, ref_name):
+    """3x3 fill-pattern matrix (image pixels -> local object frame), row major.
+
+    It sits 56 bytes into the fill block that follows the image reference
+    (12 zero bytes after the reference string), e.g. [2/W,0,-1; 0,2/H,-1].
+    """
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        rec = sec[record_offset:]
+        size = struct.unpack_from('<I', rec, 2)[0]
+        block = rec[1:2 + size]
+    except Exception:
+        return None
+    key = str(ref_name).encode('utf-8', 'replace')
+    starts = []
+    pos = 0
+    while True:
+        pos = block.find(key, pos)
+        if pos < 0:
+            break
+        starts.append(pos + len(key) + 12)
+        pos += 1
+    # fallback: the fill block always starts with 08 00 04 00 00 80 3f
+    sig = b'\x08\x00\x04\x00\x00\x80\x3f'
+    pos = 0
+    while True:
+        pos = block.find(sig, pos)
+        if pos < 0:
+            break
+        starts.append(pos)
+        pos += 1
+    for p in starts:
+        if p + 92 > len(block) or block[p:p + 2] != b'\x08\x00':
+            continue
+        m = struct.unpack_from('<9f', block, p + 56)
+        if not all(math.isfinite(v) for v in m):
+            continue
+        if abs(m[6]) > 1e-4 or abs(m[7]) > 1e-4 or abs(m[8] - 1) > 1e-4:
+            continue
+        if abs(m[0]) + abs(m[3]) < 1e-9 or abs(m[1]) + abs(m[4]) < 1e-9:
+            continue
+        return list(m)
+    return None
+
+
+def fill_placement(d, record_offset, shape, ref_name):
+    """Image -> page SVG matrix (a,b,c,d,e,f).
+
+    The object stores its outline twice: a local copy inside block A (the
+    original traced geometry) and the current page outline in block P.  The
+    fill pattern is defined in local coordinates, so the image's placement is
+    T * P where T maps the local points onto the page points and P is the
+    3x3 pattern matrix.  (The 65-byte matrix is only an older reference
+    transform and is not the live placement.)
+    """
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        size = struct.unpack_from('<I', sec, record_offset + 2)[0]
+        block = sec[record_offset + 1:record_offset + 2 + size]
+    except Exception:
+        return None
+    local = _point_records(block)
+    page = [(p['x'], p['y']) for sp in (shape.get('path') or {}).get('subpaths', [])
+            for p in sp.get('points', [])]
+    if len(local) < 3 or len(page) != len(local):
+        # a stray point record may precede the outline; keep the tail
+        if len(local) >= len(page) >= 3:
+            local = local[-len(page):]
+        else:
+            return None
+    pm = pattern_matrix(d, record_offset, ref_name)
+    if pm is None:
+        return None
+    T = _fit_affine(local, page)
+    if T is None:
+        return None
+    a, b, tx, c, dd, ty = T
+    p0, p1, p2, p3, p4, p5, p6, p7, p8 = pm
+    if abs(p6) > 1e-4 or abs(p7) > 1e-4 or abs(p8 - 1) > 1e-4:
+        return None
+    # An identity pattern means the image is already in the object's local
+    # (pixel) coordinates; keep the existing image-fit path for those.
+    if abs(p0 - 1) < 1e-4 and abs(p1) < 1e-4 and abs(p2) < 1e-4 and \
+       abs(p3) < 1e-4 and abs(p4 - 1) < 1e-4 and abs(p5) < 1e-4:
+        return None
+    return [a * p0 + b * p3, c * p0 + dd * p3,
+            a * p1 + b * p4, c * p1 + dd * p4,
+            a * p2 + b * p5 + tx, c * p2 + dd * p5 + ty]
+
+
 def mostly_off_page(tr6, iw, ih, page_w, page_h):
     """Дали правоъгълникът на картинката е основно извън страницата."""
     if not page_w or not page_h:
@@ -810,6 +975,38 @@ class Studio3Input(InputExtension):
                 img_asp = dims[0] / float(dims[1])
                 fits_rect = abs(rect_asp / img_asp - 1) <= 0.05 and abs(box_asp / img_asp - 1) > 0.20
                 use_rect = ang > 15.0 and (npts <= 10 or fits_rect)
+                # Точната позиция: локалният контур (block A) -> page контура
+                # (block P), композирано с матрицата на шаблона за запълване.
+                _ref = refs.get(s["recordOffset"])
+                new_tr = None
+                if _ref:
+                    try:
+                        new_tr = fill_placement(data, s["recordOffset"], s, _ref[1])
+                    except Exception:
+                        new_tr = None
+                if new_tr and all(math.isfinite(v) for v in new_tr):
+                    # правоъгълна рамка + илюстрация от вектори => картинката е референция
+                    if npts <= 4 and n_filled >= 5:
+                        continue
+                    frame_ds.append(d)
+                    cid = "clip%04d" % i
+                    cp = inkex.etree.SubElement(root, inkex.addNS('clipPath', 'svg'))
+                    cp.set('id', cid)
+                    cp.set('clipPathUnits', 'userSpaceOnUse')
+                    ph = inkex.etree.SubElement(cp, inkex.addNS('path', 'svg'))
+                    ph.set('d', d)
+                    ph.set('clip-rule', 'evenodd')
+                    g = inkex.etree.SubElement(layer, inkex.addNS('g', 'svg'))
+                    g.set('clip-path', 'url(#%s)' % cid)
+                    im_el = inkex.etree.SubElement(g, inkex.addNS('image', 'svg'))
+                    im_el.set('x', '0'); im_el.set('y', '0')
+                    im_el.set('width', str(dims[0])); im_el.set('height', str(dims[1]))
+                    im_el.set('preserveAspectRatio', 'none')
+                    im_el.set('transform', 'matrix(%.6f,%.6f,%.6f,%.6f,%.4f,%.4f)' % tuple(new_tr))
+                    mime = "image/png" if match["kind"] == "png" else "image/jpeg"
+                    im_el.set(inkex.addNS('href', 'xlink'),
+                              'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+                    continue
                 Gm = inst_of.get(s["recordOffset"])
                 if Gm is not None and len(Gm) >= 9:
                     Gm = Gm[:6]
