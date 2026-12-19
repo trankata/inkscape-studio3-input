@@ -449,10 +449,7 @@ def ink_bbox(kind, blob):
     try:
         import numpy as np
         from PIL import Image
-        im = Image.open(BytesIO(blob)).convert("RGBA")
-        # Transparent pixels are margins, not black artwork: composite on white.
-        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
-        im = Image.alpha_composite(bg, im).convert("RGB")
+        im = Image.open(BytesIO(blob)).convert("RGB")
         a = np.asarray(im).astype(int)
         m = a.sum(2) < 735
         if not m.any():
