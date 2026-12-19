@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-20
+
+- Exact image placement for clipped sheet images: T (local block-A outline
+  -> page outline) x fill pattern matrix; fixes toppers, stickers, straws and
+  masks; frame/instance heuristics kept as fallback.
+- Group instance matrices: shape matrices excluded; object's own
+  rotation/flip honoured (fixes a flipped image in box templates).
+- Fill pattern matrices: normalise pixel-unit matrices; fallback search for a
+  different fill-block layout (fixes missing Barbie figure in a straws file).
+- Identity-pattern images: use T when it equals the stored matrix and matches
+  the frame (keeps an even white margin inside an offset cut line).
+- Cut contours: image-frame outline used when a file has no separate cut
+  shapes; near-white fills (#F0..) are cut candidates; clip-rule evenodd on
+  image clips.
+- Reference-image skip only for page-sized rectangle frames.
+- Reverted the 2026-12-12 "alpha-aware ink bbox" change (it shifted images:
+  straws 2.18 -> 7.78 vs the converter reference).
+- Import fills and images in record order (text above images stays on top).
+- Recognised image names like `tiff_<digits>` and empty-key images by name.
+- Suppressed Pillow's palette-transparency warning.
+
 ## 2026-12-19 (later)
 
 - Built-in `.studio3` reader (Python port of studio3svg, MIT).

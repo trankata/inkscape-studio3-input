@@ -7,9 +7,10 @@ Silhouette Studio.
 It reads the file itself (the reader was ported from the open-source
 [studio3svg](https://github.com/zaydmulani09/studio3svg), MIT), then adds:
 
-- the vector cut contours as a **`Контури`** layer;
-- the embedded images at full resolution in an **`Изображения (пълна
-  резолюция)`** layer, clipped by their contours.
+- a **`Съдържание`** layer with the filled shapes and the embedded images
+  (full resolution, clipped by their frame outlines), drawn in file order;
+- a **`Контури`** layer with the cut paths (red, 0.1 mm). When a file has no
+  separate cut shapes, the image-frame outlines are used instead.
 
 The extension is useful for viewing a `.studio3` design, exporting it to SVG,
 or preparing it for another cutter. It does not cut directly.
@@ -78,8 +79,8 @@ unrelated.
 1. **File → Import** (or drag the file into Inkscape).
 2. Choose a `.studio3` file.
 3. The extension creates:
-   - `Контури` — vector cut paths;
-   - `Изображения (пълна резолюция)` — images, clipped by the contours.
+   - `Съдържание` — coloured shapes and images, in file order;
+   - `Контури` — cut paths.
 
 The extension registers itself as:
 
@@ -94,13 +95,35 @@ built into the extension (`studio3_input.py`). Use Inkscape to open the file.
 
 ---
 
+## How image placement works
+
+Each image-bearing shape stores its outline twice: a local copy in block A
+and the page outline in block P.  The image's placement is
+
+```
+page = T · PM
+```
+
+where **T** is the affine fit local outline -> page outline, and **PM** is the
+fill pattern matrix (for most files `[2/W, 0, -1; 0, 2/H, -1]`; sometimes
+given in pixel units or with a different block layout, which the code
+normalises/searches for).  The image is then clipped by the page outline.
+When the pattern matrix is the identity and the object was not moved since
+creation (T equals the stored matrix), T is used directly - this keeps, for
+example, an even white margin inside an offset cut line.
+
+Group (instance) matrices are used for rotated copies, but shape matrices are
+excluded from the instance list.  The object's own rotation/flip is honoured.
+
 ## What was fixed
 
-- **Rotated objects:** the image now follows the object's own matrix instead
-  of the page axes.
-- **White margins:** the image content bounding box offset is applied, so
-  images with white/transparent borders no longer drift to the right.
-- **`STUDIO3SVG`:** the CLI path can be set by environment variable.
+- **Exact image placement** (T x pattern matrix) for clipped sheet images
+  (straws, toppers, stickers, masks).
+- **Rotated copies** (group matrices) and **flipped objects** (object matrix).
+- **Cut contours** from image frames when a file has no separate cut shapes;
+  near-white fills (`#F0..`) count as cut candidates, not colours.
+- **Reference-image skip** only for page-sized rectangle frames.
+- **Pillow palette warning** suppressed.
 
 Older files/imports may still show the previous placement until the
 `.studio3` is imported again into a new document.
@@ -125,6 +148,7 @@ For SkyCut D24 cutting from Inkscape, see the separate
 studio3_input.py            Inkscape InputExtension
 studio3_input.inx           Inkscape registration
 install.sh / uninstall.sh   install into the user profile
+notes-placement.md          .studio3 placement derivation and evidence
 CHANGELOG.md
 THIRD_PARTY_NOTICES.md
 ```
