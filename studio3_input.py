@@ -302,16 +302,6 @@ def image_transform(shape, G, iw, ih):
     xmin, ymin, xmax, ymax = bb
     if xmax - xmin <= 1e-6 or ymax - ymin <= 1e-6:
         return None
-    # понякога картинката е по-голяма от контура и се подрязва от него:
-    # размерът ѝ тогава е 2× мащаба в собствената матрица на обекта
-    _mat = shape.get("matrix") or []
-    if len(_mat) >= 5:
-        _sw = 2.0 * abs(_mat[0]); _sh = 2.0 * abs(_mat[4])
-        _fw = xmax - xmin; _fh = ymax - ymin
-        if 0.5 * _fw < _sw < 4.0 * _fw and 0.5 * _fh < _sh < 4.0 * _fh:
-            _cx = (xmin + xmax) / 2.0; _cy = (ymin + ymax) / 2.0
-            xmin = _cx - _sw / 2.0; xmax = _cx + _sw / 2.0
-            ymin = _cy - _sh / 2.0; ymax = _cy + _sh / 2.0
     sx = (xmax - xmin) / float(iw)
     sy = (ymax - ymin) / float(ih)
     # S: картинка (px) -> рамка, после G
@@ -491,39 +481,10 @@ def fill_placement(d, record_offset, shape, ref_name, dims=None):
     if abs(p6) > 1e-4 or abs(p7) > 1e-4 or abs(p8 - 1) > 1e-4:
         return None
     # An identity pattern means the image is already in the object's local
-    # (pixel) coordinates.  When T maps the image pixels onto the frame size,
-    # T itself is the exact placement (this keeps e.g. an even white margin
-    # inside an offset cut line); otherwise keep the old image-fit path.
+    # (pixel) coordinates; T is then the exact placement.
     if abs(p0 - 1) < 1e-4 and abs(p1) < 1e-4 and abs(p2) < 1e-4 and \
        abs(p3) < 1e-4 and abs(p4 - 1) < 1e-4 and abs(p5) < 1e-4:
-        if dims and dims[0] > 0 and dims[1] > 0:
-            _bb = bbox_of(shape.get("path"))
-            if _bb:
-                _fw = _bb[2] - _bb[0]; _fh = _bb[3] - _bb[1]
-                _xs = [a * u + b * v + tx for u in (0, dims[0]) for v in (0, dims[1])]
-                _ys = [c * u + dd * v + ty for u in (0, dims[0]) for v in (0, dims[1])]
-                _sw = max(_xs) - min(_xs); _sh = max(_ys) - min(_ys)
-                _mat = shape.get("matrix") or []
-                _same = len(_mat) >= 6 and all(
-                    abs(_t - _m) < 1e-3 * (1.0 + abs(_m))
-                    for _t, _m in zip((a, b, tx, c, dd, ty), _mat[:6])
-                ) if False else None
-                # приемаме T само ако обектът не е местен от създаването си
-                # (T съвпада със записаната матрица) и рамката съвпада по размер
-                if len(_mat) >= 6:
-                    _vals = (a, b, tx, c, dd, ty)
-                    _same = all(abs(_t - _m) < 1e-3 * (1.0 + abs(_m))
-                                for _t, _m in zip(_vals, _mat[:6]))
-                if _same and _fw > 0 and _fh > 0 and \
-                   0.85 <= _sw / _fw <= 1.15 and 0.85 <= _sh / _fh <= 1.15:
-                    return [a, c, b, dd, tx, ty]
-        return None
-    # Понякога шаблонът е в пикселни единици (мащаб ~1, отместване ±W/2),
-    # а локалният контур е нормализиран в [-1,1] — тогава го нормализираме.
-    if dims and (abs(p0) > 0.1 or abs(p4) > 0.1) and dims[0] > 0 and dims[1] > 0:
-        sx = 2.0 / float(dims[0]); sy = 2.0 / float(dims[1])
-        p0 *= sx; p1 *= sx; p2 *= sx
-        p3 *= sy; p4 *= sy; p5 *= sy
+        return [a, c, b, dd, tx, ty]
     return [a * p0 + b * p3, c * p0 + dd * p3,
             a * p1 + b * p4, c * p1 + dd * p4,
             a * p2 + b * p5 + tx, c * p2 + dd * p5 + ty]

@@ -112,8 +112,9 @@ When the pattern matrix is the identity and the object was not moved since
 creation (T equals the stored matrix), T is used directly - this keeps, for
 example, an even white margin inside an offset cut line.
 
-Group (instance) matrices are used for rotated copies, but shape matrices are
-excluded from the instance list.  The object's own rotation/flip is honoured.
+The same rule is used for every image object - rotated copies and flipped
+objects included (T carries the rotation/flip).  The old frame / instance /
+2x-matrix heuristics remain only as a fallback when T or PM is missing.
 
 ## What was fixed
 

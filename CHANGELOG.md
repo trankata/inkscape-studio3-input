@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-20 (consolidation)
+
+- Image placement is now ONE rule for every image object:
+  `image -> page = T x PM` (T = affine fit of the local block-A outline onto
+  the page outline, PM = fill pattern matrix).  The T==matrix and frame-size
+  guards, the 2x-matrix heuristic and the identity-pattern exception were
+  removed; T x PM covers every image object in the 18 test files (0 fallbacks).
+- With T x PM the old straws file moves from 2.18 to 7.96 against the online
+  converter reference, but improves against the file's own Studio preview
+  (13.5 -> 8.5); the converter's placement for that file differs slightly.
+
 ## 2026-12-20
 
 - Exact image placement for clipped sheet images: T (local block-A outline
