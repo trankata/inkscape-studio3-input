@@ -27,6 +27,44 @@ END = b'IEND\xaeB`\x82'
 
 # ---------- геометрия ----------
 
+def find_node():
+    """Търси Node.js и там, където GUI стартирането не вижда."""
+    import glob
+    cands = []
+    for name in ('node', 'nodejs'):
+        q = shutil.which(name)
+        if q:
+            cands.append(q)
+    home = os.path.expanduser('~')
+    cands += ['/usr/bin/node', '/usr/local/bin/node', '/snap/bin/node', '/usr/bin/nodejs',
+              '/opt/node/bin/node', '/opt/nodejs/bin/node']
+    cands += sorted(glob.glob(os.path.join(home, '.nvm/versions/node/*/bin/node')), reverse=True)
+    cands += [os.path.join(home, '.volta/bin/node'), os.path.join(home, '.local/bin/node'),
+              os.path.join(home, '.nodenv/shims/node')]
+    for q in cands:
+        try:
+            if q and os.path.isfile(q) and os.access(q, os.X_OK):
+                return q
+        except Exception:
+            pass
+    return None
+
+
+def find_cli():
+    """Пътят до studio3svg CLI."""
+    home = os.path.expanduser('~')
+    cands = [os.environ.get('STUDIO3SVG'),
+             os.environ.get('STUDIO3SVG_CLI'),
+             CLI,
+             os.path.join(home, '.local/share/studio3svg/bin/studio3svg.js'),
+             '/usr/local/share/studio3svg/bin/studio3svg.js',
+             '/opt/studio3svg/bin/studio3svg.js']
+    for q in cands:
+        if q and os.path.isfile(q):
+            return q
+    return None
+
+
 def path_data(path, digits=3):
     f = lambda n: round(n, digits)
     parts = []
@@ -151,52 +189,6 @@ def preview_fit(png, shapes):
     sc = (bx1 - bx0) / iw if iw >= ih else (by1 - by0) / ih
     return arr, (1.0 / sc, (bx0 + bx1) / 2.0 - (ix0 + iw / 2.0) * sc,
                  (by0 + by1) / 2.0 - (iy0 + ih / 2.0) * sc)
-
-
-def layout_score(pts, dims, blob, geo, prev, pmap):
-    """NCC между картинката, сложена по geo, и превюто."""
-    import numpy as np
-    from io import BytesIO
-    from PIL import Image
-    try:
-        img = np.asarray(Image.open(BytesIO(blob)).convert("RGB")).astype(float)
-    except Exception:
-        return -1.0
-    ih_i, iw_i = img.shape[:2]
-    xs = [p["x"] for p in pts]; ys = [p["y"] for p in pts]
-    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-    step = max((x1 - x0) / 16.0, (y1 - y0) / 16.0, 0.8)
-    gx = np.arange(x0, x1 + 1e-6, step); gy = np.arange(y0, y1 + 1e-6, step)
-    GX, GY = np.meshgrid(gx, gy)
-    GX = GX.ravel(); GY = GY.ravel()
-    sc_p, ox, oy = pmap
-    pxx = GX * sc_p + ox; pyy = GY * sc_p + oy
-    H, W = prev.shape[:2]
-    ok = (pxx >= 0) & (pxx < W) & (pyy >= 0) & (pyy < H)
-    if ok.sum() < 40:
-        return -1.0
-    target = prev[np.clip(pyy, 0, H - 1).astype(int)[ok], np.clip(pxx, 0, W - 1).astype(int)[ok]]
-    rps, pys = GX[ok], GY[ok]
-    if geo[0] == "box":
-        bx0, by0, bx1, by1 = geo[1]
-        u = (rps - bx0) / max(1e-6, (bx1 - bx0)) * iw_i
-        v = (pys - by0) / max(1e-6, (by1 - by0)) * ih_i
-    else:
-        th, rw, xmin, ymin = geo[1]
-        c, sn = math.cos(th), math.sin(th)
-        Ox = xmin * c - ymin * sn; Oy = xmin * sn + ymin * c
-        sc = rw / float(dims[0])
-        dx = rps - Ox; dy = pys - Oy
-        u = (dx * c + dy * sn) / sc
-        v = (-dx * sn + dy * c) / sc
-    inside = (u >= 0) & (u < iw_i) & (v >= 0) & (v < ih_i)
-    if inside.sum() < 40:
-        return -1.0
-    samp = img[np.clip(v, 0, ih_i - 1).astype(int)[inside], np.clip(u, 0, iw_i - 1).astype(int)[inside]]
-    a = samp.ravel(); b = target[inside].ravel()
-    a = a - a.mean(); b = b - b.mean()
-    d = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
-    return float((a * b).sum() / d) if d > 0 else -1.0
 
 
 def group_angles(d):
@@ -510,9 +502,16 @@ def white_bg(kind, blob):
 
 class Studio3Input(InputExtension):
     def load(self, stream):
-        node = shutil.which('node') or shutil.which('nodejs')
+        node = find_node()
         if not node:
-            raise inkex.AbortExtension('Node.js не е намерен')
+            raise inkex.AbortExtension(
+                'Node.js не е намерен. Инсталирай Node 22+ (напр. "sudo apt install nodejs"), '
+                'или ако вече го има: "sudo ln -s $(which node) /usr/local/bin/node".')
+        cli = find_cli()
+        if not cli:
+            raise inkex.AbortExtension(
+                'Липсва studio3svg (CLI). Изпълни: '
+                'git clone https://github.com/zaydmulani09/studio3svg ~/.local/share/studio3svg')
         data = stream.read()
         tmp = tempfile.mkdtemp()
         try:
@@ -523,7 +522,7 @@ class Studio3Input(InputExtension):
             ef = os.path.join(tmp, 'err.txt')
             # stdout към файл: CLI-ят вика process.exit() и при тръба губи буфера
             with open(jf, 'wb') as fh, open(ef, 'wb') as eh:
-                r = subprocess.run([node, CLI, '--json', src], stdout=fh, stderr=eh)
+                r = subprocess.run([node, cli, '--json', src], stdout=fh, stderr=eh)
             if r.returncode != 0 or os.path.getsize(jf) == 0:
                 with open(ef, 'rb') as eh:
                     raise inkex.AbortExtension('studio3svg: ' + eh.read().decode('utf-8', 'replace')[:1500])

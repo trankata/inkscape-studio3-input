@@ -22,9 +22,30 @@ or preparing it for another cutter. It does not cut directly.
 
 ## Requirements
 
-- Inkscape **1.x**
-- Node.js **22+**
-- `studio3svg` CLI
+| package | why | check |
+|---|---|---|
+| Inkscape **1.x** | runs the extension (`inkex`) | `inkscape --version` |
+| Python 3 | the extension is Python | `python3 --version` |
+| Node.js **22+** | `studio3svg` parses the file | `node --version` |
+| `python3-numpy` | image analysis | `python3 -c "import numpy"` |
+| `python3-pil` (Pillow) | PNG/JPEG reading | `python3 -c "import PIL"` |
+| `studio3svg` CLI | the parser | `ls ~/.local/share/studio3svg/bin` |
+| `git` | only for cloning the CLI | `git --version` |
+
+`studio3svg` is plain Node — **no npm dependencies**, just `git clone`.
+The extension needs only the Python standard library + `inkex` (shipped with
+Inkscape) + numpy/Pillow.
+
+Debian/Ubuntu:
+
+```bash
+sudo apt install inkscape python3-numpy python3-pil
+# Node 22+ (distro packages are often older):
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install nodejs
+```
+
+Fedora: `sudo dnf install inkscape python3-numpy python3-pillow nodejs`
+Arch: `sudo pacman -S inkscape python-numpy python-pillow nodejs`
 
 ### Install studio3svg
 
@@ -69,6 +90,23 @@ Restart Inkscape.
 ```
 
 ---
+
+## Troubleshooting
+
+- **"Node.js not found"** — Node is missing (install 22+), or Inkscape started
+  from the menu does not see the shell PATH. The extension now also searches
+  `/usr/bin`, `/usr/local/bin`, `/snap/bin`, `~/.nvm/...`, `~/.volta/...`,
+  `~/.local/bin`. If it still fails:
+  `sudo ln -s "$(which node)" /usr/local/bin/node`.
+- **"studio3svg: ..."** — the CLI is missing or incomplete; re-clone it.
+- **Contours only, no images** — numpy or Pillow missing in the Python that
+  Inkscape uses. Install them.
+- **`.studio3` not offered in the file dialog** — `studio3_input.inx` is not in
+  `~/.config/inkscape/extensions/`, or Inkscape is older than 1.x.
+
+Entries about `typst`, `scribus`, `optipng`, `pdflatex` in
+`~/.config/inkscape/extension-errors.log` come from other extensions and are
+unrelated.
 
 ## Usage
 
