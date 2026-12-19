@@ -16,6 +16,7 @@ import json
 import re
 import math
 
+import warnings
 import inkex
 from inkex.extensions import InputExtension
 
@@ -133,7 +134,9 @@ def preview_fit(png, shapes):
     if not ib:
         return None, None
     try:
-        arr = np.asarray(Image.open(BytesIO(png)).convert("RGB")).astype(float)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            arr = np.asarray(Image.open(BytesIO(png)).convert("RGB")).astype(float)
     except Exception:
         return None, None
     boxes = [bbox_of(s.get("path")) for s in shapes]
@@ -668,7 +671,9 @@ def ink_bbox(kind, blob):
     try:
         import numpy as np
         from PIL import Image
-        im = Image.open(BytesIO(blob)).convert("RGB")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            im = Image.open(BytesIO(blob)).convert("RGB")
         a = np.asarray(im).astype(int)
         m = a.sum(2) < 735
         if not m.any():
@@ -684,7 +689,9 @@ def white_bg(kind, blob):
     try:
         import numpy as np
         from PIL import Image
-        im = Image.open(BytesIO(blob)).convert("RGB")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            im = Image.open(BytesIO(blob)).convert("RGB")
         a = np.asarray(im).astype(int)
         b = np.concatenate([a[0, :], a[-1, :], a[:, 0], a[:, -1]])
         return float((b.sum(1) > 735).mean()) >= 0.90
