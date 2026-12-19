@@ -436,7 +436,7 @@ def pattern_matrix(d, record_offset, ref_name):
     return None
 
 
-def fill_placement(d, record_offset, shape, ref_name):
+def fill_placement(d, record_offset, shape, ref_name, dims=None):
     """Image -> page SVG matrix (a,b,c,d,e,f).
 
     The object stores its outline twice: a local copy inside block A (the
@@ -463,6 +463,21 @@ def fill_placement(d, record_offset, shape, ref_name):
         else:
             return None
     pm = pattern_matrix(d, record_offset, ref_name)
+    if pm is None and dims and dims[0] > 0 and dims[1] > 0:
+        # различен вид блок за запълване: търсим нормализирана матрица
+        # [±2/W,0,∓1; 0,±2/H,∓1] в тялото на обекта
+        _iw, _ih = float(dims[0]), float(dims[1])
+        for _p in range(0, len(block) - 36):
+            _m9 = struct.unpack_from('<9f', block, _p)
+            if not all(math.isfinite(v) for v in _m9):
+                continue
+            if abs(_m9[6]) > 1e-4 or abs(_m9[7]) > 1e-4 or abs(_m9[8] - 1) > 1e-4:
+                continue
+            if abs(abs(_m9[0]) - 2.0 / _iw) < 0.02 * 2.0 / _iw and \
+               abs(abs(_m9[4]) - 2.0 / _ih) < 0.02 * 2.0 / _ih and \
+               abs(abs(_m9[2]) - 1.0) < 0.02 and abs(abs(_m9[5]) - 1.0) < 0.02:
+                pm = list(_m9)
+                break
     if pm is None:
         return None
     T = _fit_affine(local, page)
@@ -477,6 +492,12 @@ def fill_placement(d, record_offset, shape, ref_name):
     if abs(p0 - 1) < 1e-4 and abs(p1) < 1e-4 and abs(p2) < 1e-4 and \
        abs(p3) < 1e-4 and abs(p4 - 1) < 1e-4 and abs(p5) < 1e-4:
         return None
+    # Понякога шаблонът е в пикселни единици (мащаб ~1, отместване ±W/2),
+    # а локалният контур е нормализиран в [-1,1] — тогава го нормализираме.
+    if dims and (abs(p0) > 0.1 or abs(p4) > 0.1) and dims[0] > 0 and dims[1] > 0:
+        sx = 2.0 / float(dims[0]); sy = 2.0 / float(dims[1])
+        p0 *= sx; p1 *= sx; p2 *= sx
+        p3 *= sy; p4 *= sy; p5 *= sy
     return [a * p0 + b * p3, c * p0 + dd * p3,
             a * p1 + b * p4, c * p1 + dd * p4,
             a * p2 + b * p5 + tx, c * p2 + dd * p5 + ty]
@@ -981,7 +1002,7 @@ class Studio3Input(InputExtension):
                 new_tr = None
                 if _ref:
                     try:
-                        new_tr = fill_placement(data, s["recordOffset"], s, _ref[1])
+                        new_tr = fill_placement(data, s["recordOffset"], s, _ref[1], dims)
                     except Exception:
                         new_tr = None
                 if new_tr and all(math.isfinite(v) for v in new_tr):
