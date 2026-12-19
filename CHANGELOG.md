@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-19 (later)
+
+- Built-in `.studio3` reader (Python port of studio3svg, MIT).
+  **Node.js and the external studio3svg repository are no longer required.**
+- Installer and README updated: only Inkscape, Python 3, numpy and Pillow.
+
 ## 2026-12-19
 
 - Find Node.js even when Inkscape is started from the desktop menu (nvm,

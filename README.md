@@ -1,11 +1,11 @@
 # Silhouette Studio `.studio3` input for Inkscape
 
 An Inkscape input extension that opens **Silhouette Studio `.studio3`**
-files on Linux (and other systems where Inkscape and Node.js run), without
+files on Linux (and other systems where Inkscape runs), without
 Silhouette Studio.
 
-It uses the open-source [studio3svg](https://github.com/zaydmulani09/studio3svg)
-parser to read the file, then adds:
+It reads the file itself (the reader was ported from the open-source
+[studio3svg](https://github.com/zaydmulani09/studio3svg), MIT), then adds:
 
 - the vector cut contours as a **`Контури`** layer;
 - the embedded images at full resolution in an **`Изображения (пълна
@@ -26,44 +26,15 @@ or preparing it for another cutter. It does not cut directly.
 |---|---|---|
 | Inkscape **1.x** | runs the extension (`inkex`) | `inkscape --version` |
 | Python 3 | the extension is Python | `python3 --version` |
-| Node.js **22+** | `studio3svg` parses the file | `node --version` |
 | `python3-numpy` | image analysis | `python3 -c "import numpy"` |
 | `python3-pil` (Pillow) | PNG/JPEG reading | `python3 -c "import PIL"` |
-| `studio3svg` CLI | the parser | `ls ~/.local/share/studio3svg/bin` |
-| `git` | only for cloning the CLI | `git --version` |
 
-`studio3svg` is plain Node — **no npm dependencies**, just `git clone`.
-The extension needs only the Python standard library + `inkex` (shipped with
-Inkscape) + numpy/Pillow.
+The extension contains its own `.studio3` reader (Python port of studio3svg,
+MIT). **Node.js and an external studio3svg repository are no longer needed.**
 
-Debian/Ubuntu:
-
-```bash
-sudo apt install inkscape python3-numpy python3-pil
-# Node 22+ (distro packages are often older):
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install nodejs
-```
-
-Fedora: `sudo dnf install inkscape python3-numpy python3-pillow nodejs`
-Arch: `sudo pacman -S inkscape python-numpy python-pillow nodejs`
-
-### Install studio3svg
-
-```bash
-git clone https://github.com/zaydmulani09/studio3svg ~/.local/share/studio3svg
-```
-
-The default path is:
-
-```
-~/.local/share/studio3svg/bin/studio3svg.js
-```
-
-To use another location:
-
-```bash
-export STUDIO3SVG=/path/to/studio3svg.js
-```
+Debian/Ubuntu: `sudo apt install inkscape python3-numpy python3-pil`
+Fedora: `sudo dnf install inkscape python3-numpy python3-pillow`
+Arch: `sudo pacman -S inkscape python-numpy python-pillow`
 
 ---
 
@@ -93,12 +64,6 @@ Restart Inkscape.
 
 ## Troubleshooting
 
-- **"Node.js not found"** — Node is missing (install 22+), or Inkscape started
-  from the menu does not see the shell PATH. The extension now also searches
-  `/usr/bin`, `/usr/local/bin`, `/snap/bin`, `~/.nvm/...`, `~/.volta/...`,
-  `~/.local/bin`. If it still fails:
-  `sudo ln -s "$(which node)" /usr/local/bin/node`.
-- **"studio3svg: ..."** — the CLI is missing or incomplete; re-clone it.
 - **Contours only, no images** — numpy or Pillow missing in the Python that
   Inkscape uses. Install them.
 - **`.studio3` not offered in the file dialog** — `studio3_input.inx` is not in
@@ -124,15 +89,8 @@ Silhouette Studio (.studio3) Input
 
 ### Command line alternative
 
-The same parser can produce an SVG directly:
-
-```bash
-node ~/.local/share/studio3svg/bin/studio3svg.js design.studio3 \
-  -o design.svg --thumbnail
-```
-
-`--thumbnail` also saves the preview embedded in the file; `--fit content`
-crops the SVG to the shapes.
+There is no separate command-line tool any more: the `.studio3` reader is
+built into the extension (`studio3_input.py`). Use Inkscape to open the file.
 
 ---
 
@@ -153,7 +111,7 @@ Older files/imports may still show the previous placement until the
 
 - `.studio3` is a proprietary format; parsing is best-effort.
 - Some files use a full-page preview instead of per-object images.
-- Very old Studio versions may not be supported by `studio3svg`.
+- Very old Studio versions may not be supported by the reader.
 - This extension does not cut, send jobs, or talk to a plotter.
 
 For SkyCut D24 cutting from Inkscape, see the separate
@@ -177,7 +135,8 @@ THIRD_PARTY_NOTICES.md
 
 GPL-3.0 for this extension. See [LICENSE](LICENSE).
 
-`studio3svg` is a separate MIT-licensed project; see
+The `.studio3` reader is a Python port of the MIT-licensed
+[studio3svg](https://github.com/zaydmulani09/studio3svg) project; see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 **Author:** Anton Kutrubiev (Bulgaria)

@@ -9,7 +9,6 @@
 """
 import os
 import shutil
-import subprocess
 import tempfile
 import base64
 import struct
@@ -20,50 +19,11 @@ import math
 import inkex
 from inkex.extensions import InputExtension
 
-CLI = os.path.expanduser('~/.local/share/studio3svg/bin/studio3svg.js')
 SIG = b'\x89PNG\r\n\x1a\n'
 END = b'IEND\xaeB`\x82'
 
 
 # ---------- геометрия ----------
-
-def find_node():
-    """Търси Node.js и там, където GUI стартирането не вижда."""
-    import glob
-    cands = []
-    for name in ('node', 'nodejs'):
-        q = shutil.which(name)
-        if q:
-            cands.append(q)
-    home = os.path.expanduser('~')
-    cands += ['/usr/bin/node', '/usr/local/bin/node', '/snap/bin/node', '/usr/bin/nodejs',
-              '/opt/node/bin/node', '/opt/nodejs/bin/node']
-    cands += sorted(glob.glob(os.path.join(home, '.nvm/versions/node/*/bin/node')), reverse=True)
-    cands += [os.path.join(home, '.volta/bin/node'), os.path.join(home, '.local/bin/node'),
-              os.path.join(home, '.nodenv/shims/node')]
-    for q in cands:
-        try:
-            if q and os.path.isfile(q) and os.access(q, os.X_OK):
-                return q
-        except Exception:
-            pass
-    return None
-
-
-def find_cli():
-    """Пътят до studio3svg CLI."""
-    home = os.path.expanduser('~')
-    cands = [os.environ.get('STUDIO3SVG'),
-             os.environ.get('STUDIO3SVG_CLI'),
-             CLI,
-             os.path.join(home, '.local/share/studio3svg/bin/studio3svg.js'),
-             '/usr/local/share/studio3svg/bin/studio3svg.js',
-             '/opt/studio3svg/bin/studio3svg.js']
-    for q in cands:
-        if q and os.path.isfile(q):
-            return q
-    return None
-
 
 def path_data(path, digits=3):
     f = lambda n: round(n, digits)
@@ -500,36 +460,145 @@ def white_bg(kind, blob):
         return False
 
 
+
+
+# ---------- четене на .studio3 (пренос на studio3svg) ----------
+
+MAGIC = b'silhouette05;'
+TRANSFORM_BYTES = 65
+PAGE_SIZE_AT = 0x29
+
+
+def read_path(b, p, end):
+    if p + 4 > end:
+        return None
+    last_sub = struct.unpack_from('<i', b, p)[0]
+    p += 4
+    if last_sub < -1 or end - p < 9 * (last_sub + 1):
+        return None
+    subpaths = []
+    for _ in range(last_sub + 1):
+        start = p
+        if p + 9 > end:
+            return None
+        size = struct.unpack_from('<I', b, p)[0]
+        p += 4
+        closed = b[p]
+        p += 1
+        if closed > 1:
+            return None
+        last_pt = struct.unpack_from('<i', b, p)[0]
+        p += 4
+        if last_pt < -1 or end - p < 10 * (last_pt + 1):
+            return None
+        points = []
+        for _ in range(last_pt + 1):
+            if p + 8 > end:
+                return None
+            x, y = struct.unpack_from('<ff', b, p)
+            p += 8
+            handles = [None, None]
+            for k in range(2):
+                if p >= end:
+                    return None
+                flag = b[p]
+                p += 1
+                if flag > 1:
+                    return None
+                if flag:
+                    if p + 8 > end:
+                        return None
+                    handles[k] = list(struct.unpack_from('<ff', b, p))
+                    p += 8
+            points.append({"x": x, "y": y, "in": handles[0], "out": handles[1]})
+        if p - start != size:
+            return None
+        subpaths.append({"closed": closed == 1, "points": points})
+    if p != end:
+        return None
+    return {"subpaths": subpaths}
+
+
+def parse_studio3(data):
+    """Чете .studio3 и връща {page, shapes} (същия вид, който даваше CLI-ят)."""
+    if data[:len(MAGIC)] != MAGIC:
+        raise ValueError('не е Silhouette Studio 5 файл')
+    if len(data) < 0x400:
+        raise ValueError('файлът е отрязан')
+    sections = []
+    offset = 0x400
+    for at in range(0x10, 0x3e8, 8):
+        size = struct.unpack_from('<Q', data, at)[0]
+        if size == 0 and at > 0x10 + 8 * 13:
+            break
+        if offset + size > len(data):
+            if not sections:
+                raise ValueError('документът излиза извън файла')
+            break
+        sections.append((offset, size))
+        offset += size
+    sections = [x for x in sections if x[1] > 0]
+    if not sections:
+        raise ValueError('няма секции')
+    doc = data[sections[0][0]:sections[0][0] + sections[0][1]]
+
+    blocks = {}
+    for q in range(len(MAGIC), len(doc) - 5):
+        if doc[q] != 1:
+            continue
+        size = struct.unpack_from('<I', doc, q + 1)[0]
+        if size >= 4 and q + 1 + size <= len(doc):
+            blocks[q] = q + 1 + size
+
+    page = None
+    first = len(MAGIC) + 5
+    first_end = blocks.get(first)
+    root_end = blocks.get(len(MAGIC))
+    if first_end is not None and first_end in blocks and root_end:
+        at = first_end + 5 + PAGE_SIZE_AT
+        if at + 8 <= root_end:
+            w, h = struct.unpack_from('<ff', doc, at)
+            if 0 < w < 1e5 and 0 < h < 1e5:
+                page = {"widthMm": w, "heightMm": h}
+
+    shapes = []
+    seen = set()
+    for a_start in sorted(blocks):
+        if a_start == 0 or doc[a_start - 1] != 0:
+            continue
+        a_end = blocks[a_start]
+        p_start = a_end + TRANSFORM_BYTES
+        p_end = blocks.get(p_start)
+        if p_end is None or p_start in seen:
+            continue
+        seen.add(p_start)
+        path = read_path(doc, p_start + 5, p_end)
+        if path is None:
+            continue
+        m = list(struct.unpack_from('<9f', doc, a_end))
+        name = ''
+        serial = None
+        if doc[p_end] == 1 and (p_end + 9) in blocks:
+            serial = struct.unpack_from('<Q', doc, p_end + 1)[0]
+            name_at = blocks[p_end + 9]
+            if name_at + 4 <= len(doc):
+                ln = struct.unpack_from('<I', doc, name_at)[0]
+                if ln < 4096 and name_at + 4 + ln <= len(doc):
+                    name = doc[name_at + 4:name_at + 4 + ln].decode('utf-8', 'replace')
+        if not any(sp["points"] for sp in path["subpaths"]):
+            continue
+        shapes.append({"name": name, "serial": serial, "matrix": m,
+                       "path": path, "recordOffset": a_start - 1})
+    return {"page": page, "shapes": shapes}
+
+
 class Studio3Input(InputExtension):
     def load(self, stream):
-        node = find_node()
-        if not node:
-            raise inkex.AbortExtension(
-                'Node.js не е намерен. Инсталирай Node 22+ (напр. "sudo apt install nodejs"), '
-                'или ако вече го има: "sudo ln -s $(which node) /usr/local/bin/node".')
-        cli = find_cli()
-        if not cli:
-            raise inkex.AbortExtension(
-                'Липсва studio3svg (CLI). Изпълни: '
-                'git clone https://github.com/zaydmulani09/studio3svg ~/.local/share/studio3svg')
         data = stream.read()
-        tmp = tempfile.mkdtemp()
         try:
-            src = os.path.join(tmp, 'in.studio3')
-            with open(src, 'wb') as fh:
-                fh.write(data)
-            jf = os.path.join(tmp, 'doc.json')
-            ef = os.path.join(tmp, 'err.txt')
-            # stdout към файл: CLI-ят вика process.exit() и при тръба губи буфера
-            with open(jf, 'wb') as fh, open(ef, 'wb') as eh:
-                r = subprocess.run([node, cli, '--json', src], stdout=fh, stderr=eh)
-            if r.returncode != 0 or os.path.getsize(jf) == 0:
-                with open(ef, 'rb') as eh:
-                    raise inkex.AbortExtension('studio3svg: ' + eh.read().decode('utf-8', 'replace')[:1500])
-            with open(jf, 'rb') as fh:
-                doc = json.loads(fh.read().decode('utf-8', 'replace'))
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+            doc = parse_studio3(data)
+        except Exception as exc:
+            raise inkex.AbortExtension('Не мога да прочета .studio3: %s' % exc)
 
         page = doc.get("page") or {}
         W = float(page.get("widthMm") or 210)
@@ -697,11 +766,7 @@ class Studio3Input(InputExtension):
                 fits_rect = abs(rect_asp / img_asp - 1) <= 0.05 and abs(box_asp / img_asp - 1) > 0.20
                 use_rect = ang > 15.0 and (npts <= 10 or fits_rect)
                 Gm = inst_of.get(s["recordOffset"])
-                if Gm is None:
-                    mat = s.get("matrix") or []
-                    if len(mat) >= 9:
-                        Gm = mat[:6]
-                elif len(Gm) >= 9:
+                if Gm is not None and len(Gm) >= 9:
                     Gm = Gm[:6]
                 if Gm is not None:
                     tr6 = image_transform(s, Gm, iw, ih)
