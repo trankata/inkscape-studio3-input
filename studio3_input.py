@@ -911,6 +911,16 @@ class Studio3Input(InputExtension):
         root.append(content)
         _emitted = set()
 
+        def _name_el(el, s, kind):
+            # име и id от записа на обекта (serial е уникален в документа)
+            nm = (s.get("name") or "").strip()
+            if nm:
+                el.set(inkex.addNS('label', 'inkscape'), nm)
+            ser = s.get("serial")
+            if ser is None:
+                ser = s["recordOffset"]
+            el.set('id', "%s%d" % (kind, ser))
+
         def _emit_refills(until_off):
             for _s in shapes:
                 _o = _s["recordOffset"]
@@ -941,11 +951,13 @@ class Studio3Input(InputExtension):
                                 'data:image/%s;base64,%s' % (
                                     'jpeg' if _tex['kind'] == 'jpeg' else 'png',
                                     base64.b64encode(_tex['blob']).decode()))
+                        _name_el(_im, _s, 'tex')
                         _emitted.add(_o)
                         continue
                 _pp = inkex.etree.SubElement(content, inkex.addNS('path', 'svg'))
                 _pp.set('d', _dd)
                 _pp.set('fill', filled[_o])
+                _name_el(_pp, _s, 'obj')
                 _al = fill_alpha.get(_o, 1.0)
                 if _al < 0.999:
                     _pp.set('fill-opacity', '%.4f' % _al)
@@ -1037,6 +1049,7 @@ class Studio3Input(InputExtension):
                     mime = "image/png" if match["kind"] == "png" else "image/jpeg"
                     im_el.set(inkex.addNS('href', 'xlink'),
                               'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+                    _name_el(im_el, s, 'img')
                     continue
                 Gm = inst_of.get(s["recordOffset"])
                 if Gm is not None and len(Gm) >= 9:
@@ -1072,6 +1085,7 @@ class Studio3Input(InputExtension):
                         mime = "image/png" if match["kind"] == "png" else "image/jpeg"
                         im_el.set(inkex.addNS('href', 'xlink'),
                                   'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+                        _name_el(im_el, s, 'img')
                         continue
 
                 # ъгъл от групата — само когато обектът е едно от копия
@@ -1134,6 +1148,7 @@ class Studio3Input(InputExtension):
                 mime = "image/png" if match["kind"] == "png" else "image/jpeg"
                 im_el.set(inkex.addNS('href', 'xlink'),
                           'data:%s;base64,%s' % (mime, base64.b64encode(match["blob"]).decode()))
+                _name_el(im_el, s, 'img')
         _emit_refills(float('inf'))
 
         # --- контури за рязане ---
@@ -1188,6 +1203,7 @@ class Studio3Input(InputExtension):
                 continue
             p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
             p.set('d', d)
+            _name_el(p, s, 'cut')
             _ncut += 1
         if _ncut == 0:
             # няма отделни линии за рязане — значи се реже очертанието на
@@ -1204,6 +1220,7 @@ class Studio3Input(InputExtension):
                     continue
                 p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
                 p.set('d', d)
+                _name_el(p, s, 'cut')
         root.append(cut)
         import lxml.etree as ET
         return ET.ElementTree(root)

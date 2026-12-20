@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-20 (object names)
+
+- Each emitted element (fill, image, texture, cut path) now gets an id
+  (`obj<serial>`, `img<serial>`, `cut<serial>`, `tex<serial>`) and an
+  Inkscape label from the object name stored in the .studio3.
+
 ## 2026-12-20 (page size, degenerate frames)
 
 - Page size: the two floats follow a marker float 2.0; its offset varies
