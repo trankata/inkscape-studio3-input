@@ -73,3 +73,17 @@ Where an export of the same design exists, our import was checked against it:
 - `tools/compare-studio3-export.py` — compare a .studio3 import with an export
   (page, images, cut paths, per-cut matching).
 - `tools/pair-lib.py` — helpers used above.
+
+## Layers (checked 2026-12-20)
+
+- Every object's block A carries the *name* of its layer as a string
+  ("Слой по подразбиране" / "Camada Padrão" = default layer, in the files
+  seen all objects are in the default layer).
+- The document also has layer records ("Слой 0", "Слой 1", "Camada 0"...) with
+  a 32-hex id and a default style (cut / cutunion); those layers are empty in
+  the files seen.
+- `cutunion` / `Cut Union` is a cut style, not a "cut vs no cut" flag: it is
+  present on all objects in some files (barba), on none in others (stickers
+  and masha), mixed in masha.
+- No `No Cut` string anywhere.  The "Cut" layer of a Studio export therefore
+  matches our outline rule (white shapes, open lines), not a stored flag.
