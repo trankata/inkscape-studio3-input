@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-20 (page size, degenerate frames)
+
+- Page size: the two floats follow a marker float 2.0; its offset varies
+  (41 / 44 bytes after the first block), so the header is scanned instead of
+  read at a fixed offset.  Fixes garbage page sizes (Caixa Milk Masha).
+- Removed the dead aspect-ratio division that crashed on 2-point image
+  frames (ZeroDivisionError in load()).
+
 ## 2026-12-20 (open-path lines as cut lines)
 
 - Filled shapes whose path is an open line (not closed / fewer than 3 points)

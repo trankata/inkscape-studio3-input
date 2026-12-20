@@ -745,11 +745,19 @@ def parse_studio3(data):
     first_end = blocks.get(first)
     root_end = blocks.get(len(MAGIC))
     if first_end is not None and first_end in blocks and root_end:
-        at = first_end + 5 + PAGE_SIZE_AT
-        if at + 8 <= root_end:
-            w, h = struct.unpack_from('<ff', doc, at)
-            if 0 < w < 1e5 and 0 < h < 1e5:
-                page = {"widthMm": w, "heightMm": h}
+        # размерът на страницата следва float 2.0; отместването спрямо блока
+        # варира (37 / 40 байта), затова го търсим
+        base = first_end + 5
+        for r in range(0, 80):
+            at = base + r
+            if at + 12 > root_end:
+                break
+            mv = struct.unpack_from('<f', doc, at)[0]
+            if abs(mv - 2.0) < 1e-6:
+                w, h = struct.unpack_from('<ff', doc, at + 4)
+                if 10 < w < 2000 and 10 < h < 2000:
+                    page = {"widthMm": w, "heightMm": h}
+                    break
 
     shapes = []
     seen = set()
@@ -822,10 +830,6 @@ class Studio3Input(InputExtension):
             dims = img_dims(match["kind"], match["blob"])
             ib = ink_bbox(match["kind"], match["blob"])
             if not bb or not dims or not ib:
-                continue
-            aw = (bb[2] - bb[0]) / (bb[3] - bb[1])
-            ai = (ib[2] - ib[0]) / (ib[3] - ib[1])
-            if ai <= 0:
                 continue
             pts2 = [p for sp in (s.get("path") or {}).get("subpaths", []) for p in sp.get("points", [])]
             th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
