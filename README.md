@@ -74,6 +74,17 @@ Entries about `typst`, `scribus`, `optipng`, `pdflatex` in
 `~/.config/inkscape/extension-errors.log` come from other extensions and are
 unrelated.
 
+## Diagnostics
+
+```sh
+STUDIO3_DEBUG=1 inkscape --export-type=svg file.studio3   # stderr summary
+selftest.py ~/some/folder                                  # load every .studio3
+```
+
+The summary shows page size, objects, image references placed/unmatched,
+fills, textures, images, cut paths and whether the image-frame fallback was
+used.  Useful when a file opens wrong.
+
 ## Usage
 
 1. **File → Import** (or drag the file into Inkscape).

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-20 (robustness, diagnostics)
+
+- A single odd object no longer stops the whole file (image planning is
+  guarded per object).
+- `STUDIO3_DEBUG=1` prints what the importer decided: page, shapes, refs
+  placed/unmatched, fills, textures, images, cut paths, fallback.
+- `selftest.py` loads a folder or list of .studio3 files and reports one line
+  per file (or the error).
+
 ## 2026-12-20 (vector dot backgrounds)
 
 - A near-white shape is a cut contour only when its sub-paths form one

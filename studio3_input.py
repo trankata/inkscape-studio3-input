@@ -12,6 +12,8 @@ import base64
 import struct
 import re
 import math
+import os
+import sys
 
 import warnings
 import inkex
@@ -826,16 +828,19 @@ class Studio3Input(InputExtension):
                     break
             if not match:
                 continue
-            bb = bbox_of(s.get("path"))
-            dims = img_dims(match["kind"], match["blob"])
-            ib = ink_bbox(match["kind"], match["blob"])
-            if not bb or not dims or not ib:
-                continue
-            pts2 = [p for sp in (s.get("path") or {}).get("subpaths", []) for p in sp.get("points", [])]
-            th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
-            # мащабът е по СЪДЪРЖАНИЕТО: то покрива контура, а белите полета
-            # на картинката остават извън подрязването
-            plan.append((s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, len(pts2)))
+            try:
+                bb = bbox_of(s.get("path"))
+                dims = img_dims(match["kind"], match["blob"])
+                ib = ink_bbox(match["kind"], match["blob"])
+                if not bb or not dims or not ib:
+                    continue
+                pts2 = [p for sp in (s.get("path") or {}).get("subpaths", []) for p in sp.get("points", [])]
+                th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
+                # мащабът е по СЪДЪРЖАНИЕТО: то покрива контура, а белите полета
+                # на картинката остават извън подрязването
+                plan.append((s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, len(pts2)))
+            except Exception:
+                continue          # един странен обект да не спира файла
 
         n_refs = sum(1 for s in shapes if refs.get(s["recordOffset"]))
 
@@ -1247,6 +1252,18 @@ class Studio3Input(InputExtension):
                 p.set('d', d)
                 _name_el(p, s, 'cut')
         root.append(cut)
+        if os.environ.get('STUDIO3_DEBUG'):
+            _unmatched = [r[1] for o, r in refs.items()
+                          if not any(True for p in plan if p[0]["recordOffset"] == o)]
+            _n_cut = len(cut.findall(inkex.addNS('path', 'svg')))
+            sys.stderr.write(
+                'studio3: page %.2fx%.2f mm; shapes %d; refs %d (%d placed, %d unmatched); '
+                'fills %d; textures %d; images %d; cut paths %d%s\n' % (
+                    W, H, len(shapes), len(refs), len(plan), len(_unmatched),
+                    len(filled), len(tex_fills), len(images), _n_cut,
+                    ' [fallback: image frames]' if _ncut == 0 else ''))
+            if _unmatched:
+                sys.stderr.write('studio3: unmatched refs: %s\n' % ', '.join(str(x) for x in _unmatched[:8]))
         import lxml.etree as ET
         return ET.ElementTree(root)
 
