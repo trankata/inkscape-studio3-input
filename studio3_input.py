@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """Silhouette Studio (.studio3) вход за Inkscape.
 
-- Векторните контури се добавят винаги (точни, от файла).
-- Обект, който реферира картинка с бял фон (стикер/клипарт), получава
-  картинката в пълна резолюция, подрязана по контура си.
-- Ако в документа има и снимка без фон (full-bleed), цялата композиция
-  се показва от вграденото превю, за да не се разминава с контура.
+- Картинките се поставят с точното правило image -> page = T · PM
+  (T: локалният контур от block A -> контурът на страницата в block P;
+  PM: матрицата на шаблона за запълване) и се подрязват по контура.
+- Контурите за рязане са в слой „Контури"; ако файлът няма отделни линии,
+  се ползва очертанието на рамката на картинката.
+- Превюто (секция 2) не се показва.
 """
-import os
-import shutil
-import tempfile
 import base64
 import struct
-import json
 import re
 import math
 
@@ -22,6 +19,9 @@ from inkex.extensions import InputExtension
 
 SIG = b'\x89PNG\r\n\x1a\n'
 END = b'IEND\xaeB`\x82'
+MAGIC = b'silhouette05;'
+TRANSFORM_BYTES = 65
+PAGE_SIZE_AT = 0x29
 
 
 # ---------- геометрия ----------
@@ -120,38 +120,6 @@ def fill_colour(d, record_offset):
             continue
         i += 1
     return None
-
-
-def preview_fit(png, shapes):
-    """Превю -> (numpy rgb, (мащаб, отместване)) за сверка на ориентацията."""
-    try:
-        import numpy as np
-        from io import BytesIO
-        from PIL import Image
-    except Exception:
-        return None, None
-    ib = ink_bbox("png", png)
-    if not ib:
-        return None, None
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            arr = np.asarray(Image.open(BytesIO(png)).convert("RGB")).astype(float)
-    except Exception:
-        return None, None
-    boxes = [bbox_of(s.get("path")) for s in shapes]
-    boxes = [b for b in boxes if b]
-    if not boxes:
-        return None, None
-    ix0, iy0, ix1, iy1 = ib
-    iw, ih = ix1 - ix0, iy1 - iy0
-    bx0 = min(b[0] for b in boxes); by0 = min(b[1] for b in boxes)
-    bx1 = max(b[2] for b in boxes); by1 = max(b[3] for b in boxes)
-    if iw <= 0 or ih <= 0 or bx1 <= bx0 or by1 <= by0:
-        return None, None
-    sc = (bx1 - bx0) / iw if iw >= ih else (by1 - by0) / ih
-    return arr, (1.0 / sc, (bx0 + bx1) / 2.0 - (ix0 + iw / 2.0) * sc,
-                 (by0 + by1) / 2.0 - (iy0 + ih / 2.0) * sc)
 
 
 def group_angles(d):
@@ -490,22 +458,6 @@ def fill_placement(d, record_offset, shape, ref_name, dims=None):
             a * p2 + b * p5 + tx, c * p2 + dd * p5 + ty]
 
 
-def mostly_off_page(tr6, iw, ih, page_w, page_h):
-    """Дали правоъгълникът на картинката е основно извън страницата."""
-    if not page_w or not page_h:
-        return False
-    a, b, c, d, e, f = tr6
-    xs, ys = [], []
-    for u, v in ((0, 0), (iw, 0), (iw, ih), (0, ih)):
-        xs.append(a * u + c * v + e)
-        ys.append(b * u + d * v + f)
-    x0, x1 = min(xs), max(xs); y0, y1 = min(ys), max(ys)
-    area = max(1e-9, (x1 - x0) * (y1 - y0))
-    ox = max(0.0, min(x1, page_w) - max(x0, 0.0))
-    oy = max(0.0, min(y1, page_h) - max(y0, 0.0))
-    return (ox * oy) / area < 0.10
-
-
 def jpeg_len(b, start):
     i = start + 2
     while i < len(b) - 1:
@@ -643,30 +595,6 @@ def ink_bbox(kind, blob):
         return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
     except Exception:
         return None
-
-
-def white_bg(kind, blob):
-    from io import BytesIO
-    try:
-        import numpy as np
-        from PIL import Image
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            im = Image.open(BytesIO(blob)).convert("RGB")
-        a = np.asarray(im).astype(int)
-        b = np.concatenate([a[0, :], a[-1, :], a[:, 0], a[:, -1]])
-        return float((b.sum(1) > 735).mean()) >= 0.90
-    except Exception:
-        return False
-
-
-
-
-# ---------- четене на .studio3 (пренос на studio3svg) ----------
-
-MAGIC = b'silhouette05;'
-TRANSFORM_BYTES = 65
-PAGE_SIZE_AT = 0x29
 
 
 def read_path(b, p, end):
@@ -839,29 +767,11 @@ class Studio3Input(InputExtension):
                 continue
             pts2 = [p for sp in (s.get("path") or {}).get("subpaths", []) for p in sp.get("points", [])]
             th_r, rw_r, rh_r, xmin_r, ymin_r = frame_rect([(p["x"], p["y"]) for p in pts2])
-            ok_box = 0.72 <= (aw / ai) <= 1.38
-            ok_rect = 0.72 <= (rw_r / rh_r) / ai <= 1.38 or 0.72 <= (rw_r / rh_r) * ai <= 1.38
-            # (проверката за съотношение е премахната: при завъртени копия
-            # обхватът на рамката не пасва на картинката, но картинката си е за нея)
             # мащабът е по СЪДЪРЖАНИЕТО: то покрива контура, а белите полета
             # на картинката остават извън подрязването
             plan.append((s, match, bb, ib, dims, th_r, rw_r, rh_r, xmin_r, ymin_r, len(pts2)))
 
         n_refs = sum(1 for s in shapes if refs.get(s["recordOffset"]))
-        use_preview = False  # превюто не се показва
-
-        # превюто се ползва само за да изберем вярната ориентация на картинките
-        prev_img, pmap = (None, None)
-        try:
-            _s0, _s1, _s2 = struct.unpack_from('<3Q', data, 0x10)
-            _ch = data[0x400 + _s0 + _s1:0x400 + _s0 + _s1 + _s2]
-            _a = _ch.find(b'\x89PNG\r\n\x1a\n')
-            if _a >= 0:
-                _b = _ch.find(b'IEND\xaeB`\x82', _a)
-                if _b > 0:
-                    prev_img, pmap = preview_fit(_ch[_a:_b + 8], shapes)
-        except Exception:
-            prev_img, pmap = (None, None)
 
         # плътни цветове (запълнени обекти) — под изображенията
         filled = {}
@@ -1188,65 +1098,6 @@ class Studio3Input(InputExtension):
                 p = inkex.etree.SubElement(cut, inkex.addNS('path', 'svg'))
                 p.set('d', d)
         root.append(cut)
-
-
-        # --- превю (когато не всичко е покрито с картинки) ---
-        if use_preview:
-            png = None
-            try:
-                s0, s1, s2 = struct.unpack_from('<3Q', data, 0x10)
-                ch = data[0x400 + s0 + s1:0x400 + s0 + s1 + s2]
-                a = ch.find(SIG)
-                if a >= 0:
-                    b = ch.find(END, a)
-                    if b > 0:
-                        png = ch[a:b + 8]
-            except Exception:
-                png = None
-            if png:
-                geom = (0.0, 0.0, W, H)
-                try:
-                    ib = ink_bbox("png", png)
-                    allb = [bbox_of(s.get("path")) for s in shapes]
-                    allb = [b for b in allb if b]
-                    if ib and allb:
-                        ix0, iy0, ix1, iy1 = ib
-                        iw, ih = ix1 - ix0, iy1 - iy0
-                        bx0 = min(b[0] for b in allb); by0 = min(b[1] for b in allb)
-                        bx1 = max(b[2] for b in allb); by1 = max(b[3] for b in allb)
-                        pw, ph = struct.unpack('>II', png[16:24])
-                        if iw > 0 and ih > 0 and bx1 > bx0 and by1 > by0:
-                            sc = (bx1 - bx0) / iw if iw >= ih else (by1 - by0) / ih
-                            cx = (bx0 + bx1) / 2.0; cy = (by0 + by1) / 2.0
-                            geom = (cx - (ix0 + iw / 2.0) * sc, cy - (iy0 + ih / 2.0) * sc,
-                                    pw * sc, ph * sc)
-                except Exception:
-                    pass
-                mask_id = None
-                if frame_ds:
-                    mask_id = "imgmask"
-                    mk = inkex.etree.SubElement(root, inkex.addNS('mask', 'svg'))
-                    mk.set('id', mask_id)
-                    mk.set('maskUnits', 'userSpaceOnUse')
-                    mk.set('x', '0'); mk.set('y', '0')
-                    mk.set('width', str(W)); mk.set('height', str(H))
-                    r = inkex.etree.SubElement(mk, inkex.addNS('rect', 'svg'))
-                    r.set('x', '0'); r.set('y', '0')
-                    r.set('width', str(W)); r.set('height', str(H))
-                    r.set('fill', '#ffffff')
-                    for fd in frame_ds:
-                        mp = inkex.etree.SubElement(mk, inkex.addNS('path', 'svg'))
-                        mp.set('d', fd)
-                        mp.set('fill', '#000000')
-                lay = inkex.Layer.new('Превю')
-                lay.set('sodipodi:insensitive', 'true')
-                el = inkex.etree.SubElement(lay, inkex.addNS('image', 'svg'))
-                el.set('x', '%.4f' % geom[0]); el.set('y', '%.4f' % geom[1])
-                el.set('width', '%.4f' % geom[2]); el.set('height', '%.4f' % geom[3])
-                el.set(inkex.addNS('href', 'xlink'),
-                       'data:image/png;base64,' + base64.b64encode(png).decode())
-                root.insert(0, lay)
-
         import lxml.etree as ET
         return ET.ElementTree(root)
 

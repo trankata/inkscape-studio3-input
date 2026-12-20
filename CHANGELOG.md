@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-20 (cleanup)
+
+- Removed dead code and old heuristics: preview_fit / preview block,
+  mostly_off_page, white_bg, ok_box/ok_rect, unused imports.
+- 18/18 test files load; placement is T x PM only (fallback kept for files
+  where T or the pattern matrix is missing).
+
 ## 2026-12-20 (consolidation)
 
 - Image placement is now ONE rule for every image object:
