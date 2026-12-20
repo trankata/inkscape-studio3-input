@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-20 (vector dot backgrounds)
+
+- A near-white shape made only of small sub-paths (vector polka dots, e.g.
+  background < 10 mm each, 3+ sub-paths) is a printed pattern, not a cut
+  line.  Fixes cut lines running around every dot in Сламки, Свирки and
+  Кутия за лакомства; the real cut contours (or the image frame when the
+  file has none) are used instead.
+
 ## 2026-12-20 (object names)
 
 - Each emitted element (fill, image, texture, cut path) now gets an id
