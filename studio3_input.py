@@ -855,6 +855,11 @@ class Studio3Input(InputExtension):
             cf = fill_colour(data, s0_["recordOffset"])
             if not cf:
                 continue
+            _sp = (s0_.get("path") or {}).get("subpaths") or []
+            # отворен път (или 2 точки) = линия (гънка/рязане), не запълване
+            if any(not x.get("closed") for x in _sp) or \
+               sum(len(x.get("points", [])) for x in _sp) < 3:
+                continue
             c, al = cf
             _r = int(c[1:3], 16); _g = int(c[3:5], 16); _b = int(c[5:7], 16)
             if min(_r, _g, _b) >= 0xF0 and al >= 0.999:

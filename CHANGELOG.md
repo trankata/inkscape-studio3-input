@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-20 (open-path lines as cut lines)
+
+- Filled shapes whose path is an open line (not closed / fewer than 3 points)
+  are lines (folds/scores), not fills: they now go to the cut layer.  Fixes
+  the fold lines inside the pink box parts in Quadrinhos MASHA.
+
 ## 2026-12-20 (reference skip)
 
 - The reference-image skip (4-point frame, >= 0.5 page, >= 5 fills) now also
