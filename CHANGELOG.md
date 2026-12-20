@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-20 (texture fills)
+
+- Fill textures: when a shape's style block names an image (e.g.
+  `pinkpolka.png_3696969...`) and the shape block carries a small-scale fill
+  matrix, the shape is filled with that image (clipped) instead of the solid
+  colour.  Fixes the polka-dot straws (Сламки).
+
 ## 2026-12-20 (cleanup)
 
 - Removed dead code and old heuristics: preview_fit / preview block,

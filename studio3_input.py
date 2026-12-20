@@ -397,6 +397,68 @@ def pattern_matrix(d, record_offset, ref_name):
     return None
 
 
+def fill_texture(d, record_offset, images):
+    """Texture fill: the shape's style block (just before the record) names an
+    image, and the shape block carries the fill matrix (6 floats after a 0x01
+    marker: a, b, tx, c, d, ty).  Returns (image, matrix) or None."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        win = sec[max(0, record_offset - 1200):record_offset]
+        tex = None
+        for im in images:
+            nm = (im.get("name") or "").encode("utf-8")
+            if nm and nm in win:
+                tex = im
+                break
+        if not tex:
+            return None
+        size = struct.unpack_from('<I', sec, record_offset + 2)[0]
+        block = sec[record_offset + 1:record_offset + 2 + size]
+        best = None
+        for p in range(0, len(block) - 36):
+            m9 = struct.unpack_from('<9f', block, p)
+            if not all(math.isfinite(v) for v in m9):
+                continue
+            if abs(m9[6]) > 1e-4 or abs(m9[7]) > 1e-4 or abs(m9[8] - 1.0) > 1e-4:
+                continue
+            a, b, tx, c, dd, ty = m9[:6]
+            det = a * dd - b * c
+            if 1e-9 < det < 1e-2:      # има мащаб (картинка -> локални единици)
+                best = list(m9[:6])
+        if best:
+            return tex, best
+    except Exception:
+        return None
+    return None
+
+
+def fill_tex_matrix(d, record_offset, shape, pm):
+    """T (local block-A outline -> page outline) composed with the fill matrix."""
+    try:
+        s0 = struct.unpack_from('<Q', d, 0x10)[0]
+        sec = d[0x400:0x400 + s0]
+        size = struct.unpack_from('<I', sec, record_offset + 2)[0]
+        block = sec[record_offset + 1:record_offset + 2 + size]
+        local = _point_records(block)
+        page = [(p["x"], p["y"]) for sp in (shape.get("path") or {}).get("subpaths", [])
+                for p in sp.get("points", [])]
+        if len(local) < 3 or len(page) != len(local):
+            if len(local) >= len(page) >= 3:
+                local = local[-len(page):]
+            else:
+                return None
+        T = _fit_affine(local, page)
+        if T is None:
+            return None
+        a, b, tx, c, dd, ty = T
+        p0, p1, p2, p3, p4, p5 = pm
+        return [a * p0 + b * p3, c * p0 + dd * p3, a * p1 + b * p4, c * p1 + dd * p4,
+                a * p2 + b * p5 + tx, c * p2 + dd * p5 + ty]
+    except Exception:
+        return None
+
+
 def fill_placement(d, record_offset, shape, ref_name, dims=None):
     """Image -> page SVG matrix (a,b,c,d,e,f).
 
@@ -773,6 +835,18 @@ class Studio3Input(InputExtension):
 
         n_refs = sum(1 for s in shapes if refs.get(s["recordOffset"]))
 
+        # текстури за запълване (име на картинка в стила преди обекта)
+        tex_fills = {}
+        for _s in shapes:
+            _o = _s["recordOffset"]
+            if refs.get(_o):
+                continue
+            _tf = fill_texture(data, _o, images)
+            if _tf:
+                _F = fill_tex_matrix(data, _o, _s, _tf[1])
+                if _F:
+                    tex_fills[_o] = (_tf[0], _F)
+
         # плътни цветове (запълнени обекти) — под изображенията
         filled = {}
         white_fill = {}
@@ -838,6 +912,28 @@ class Studio3Input(InputExtension):
                 _dd = path_data(_s.get("path") or {})
                 if not _dd:
                     continue
+                if _o in tex_fills:
+                    _tex, _F = tex_fills[_o]
+                    _iw, _ih = img_dims(_tex["kind"], _tex["blob"]) or (0, 0)
+                    if _iw > 0:
+                        _cid = "texclip%d" % _o
+                        _cp = inkex.etree.SubElement(content, inkex.addNS('clipPath', 'svg'))
+                        _cp.set('id', _cid); _cp.set('clipPathUnits', 'userSpaceOnUse')
+                        _cpe = inkex.etree.SubElement(_cp, inkex.addNS('path', 'svg'))
+                        _cpe.set('d', _dd); _cpe.set('clip-rule', 'evenodd')
+                        _gg = inkex.etree.SubElement(content, inkex.addNS('g', 'svg'))
+                        _gg.set('clip-path', 'url(#%s)' % _cid)
+                        _im = inkex.etree.SubElement(_gg, inkex.addNS('image', 'svg'))
+                        _im.set('x', '0'); _im.set('y', '0')
+                        _im.set('width', str(_iw)); _im.set('height', str(_ih))
+                        _im.set('preserveAspectRatio', 'none')
+                        _im.set('transform', 'matrix(%.6f,%.6f,%.6f,%.6f,%.4f,%.4f)' % tuple(_F))
+                        _im.set(inkex.addNS('href', 'xlink'),
+                                'data:image/%s;base64,%s' % (
+                                    'jpeg' if _tex['kind'] == 'jpeg' else 'png',
+                                    base64.b64encode(_tex['blob']).decode()))
+                        _emitted.add(_o)
+                        continue
                 _pp = inkex.etree.SubElement(content, inkex.addNS('path', 'svg'))
                 _pp.set('d', _dd)
                 _pp.set('fill', filled[_o])
