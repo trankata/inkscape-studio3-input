@@ -2,11 +2,11 @@
 
 ## 2026-12-20 (vector dot backgrounds)
 
-- A near-white shape made only of small sub-paths (vector polka dots, e.g.
-  background < 10 mm each, 3+ sub-paths) is a printed pattern, not a cut
-  line.  Fixes cut lines running around every dot in Сламки, Свирки and
-  Кутия за лакомства; the real cut contours (or the image frame when the
-  file has none) are used instead.
+- A near-white shape is a cut contour only when its sub-paths form one
+  outline with holes: a single sub-path, or one sub-path that contains all
+  the others.  A collection of scattered separate pieces (vector polka dots)
+  is a printed pattern, not a cut line.  Fixes cut lines running around every
+  dot in Сламки, Свирки and Кутия за лакомства.
 
 ## 2026-12-20 (object names)
 

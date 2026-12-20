@@ -867,18 +867,32 @@ class Studio3Input(InputExtension):
             c, al = cf
             _r = int(c[1:3], 16); _g = int(c[3:5], 16); _b = int(c[5:7], 16)
             if min(_r, _g, _b) >= 0xF0 and al >= 0.999:
-                # бяло, съставено само от дребни късчета (векторни точки на фона)
-                # е шарка за печат, не линия за рязане
+                # Бялата форма е контур (за рязане), само ако под-пътищата ѝ
+                # образуват контур с отвори: един основен външен + вложени в него.
+                # Съвкупност от разпръснати парчета (векторни точки на фона) е
+                # шарка за печат, а не линия за рязане.
                 _sp = (s0_.get("path") or {}).get("subpaths") or []
-                _dots = bool(_sp) and len(_sp) >= 3 and all(
-                    max(max(q["x"] for q in sp_["points"]) - min(q["x"] for q in sp_["points"]),
-                        max(q["y"] for q in sp_["points"]) - min(q["y"] for q in sp_["points"])) < 10.0
-                    for sp_ in _sp)
-                if _dots:
+                _bx = []
+                for _spp in _sp:
+                    _xs = [q["x"] for q in _spp["points"]]
+                    _ys = [q["y"] for q in _spp["points"]]
+                    _bx.append((min(_xs), min(_ys), max(_xs), max(_ys)))
+                _tol = 0.01
+                _contour = False
+                if len(_bx) == 1:
+                    _contour = True
+                elif _bx:
+                    for _B in _bx:
+                        if all(_B[0] <= _b[0] + _tol and _B[1] <= _b[1] + _tol and
+                               _B[2] >= _b[2] - _tol and _B[3] >= _b[3] - _tol
+                               for _b in _bx):
+                            _contour = True
+                            break
+                if _contour:
+                    white_fill[s0_["recordOffset"]] = c
+                else:
                     filled[s0_["recordOffset"]] = c
                     fill_alpha[s0_["recordOffset"]] = al
-                else:
-                    white_fill[s0_["recordOffset"]] = c
             else:
                 filled[s0_["recordOffset"]] = c
                 fill_alpha[s0_["recordOffset"]] = al
