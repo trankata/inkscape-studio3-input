@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-20 (reference skip)
+
+- The reference-image skip (4-point frame, >= 0.5 page, >= 5 fills) now also
+  requires the frame's centre to be on the page.  Fixes the polka-dot sheet
+  (kit_papel_masha_24) in Quadrinhos MASHA being dropped; the real reference
+  in the mask file is on the page and still skipped.
+
 ## 2026-12-20 (texture fills)
 
 - Fill textures: when a shape's style block names an image (e.g.

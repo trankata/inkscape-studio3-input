@@ -1007,7 +1007,8 @@ class Studio3Input(InputExtension):
                     # правоъгълна рамка + илюстрация от вектори => картинката е референция
                     if npts <= 4 and n_filled >= 5:
                         _bbp = bbox_of(s.get("path"))
-                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H:
+                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H \
+                           and 0 <= (_bbp[0] + _bbp[2]) / 2 <= W and 0 <= (_bbp[1] + _bbp[3]) / 2 <= H:
                             continue
                     frame_ds.append(d)
                     cid = "clip%04d" % i
@@ -1036,7 +1037,8 @@ class Studio3Input(InputExtension):
                     # правоъгълна рамка + илюстрация от вектори => картинката е референция
                     if npts <= 4 and n_filled >= 5:
                         _bbp = bbox_of(s.get("path"))
-                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H:
+                        if _bbp and (_bbp[2] - _bbp[0]) * (_bbp[3] - _bbp[1]) >= 0.5 * W * H \
+                           and 0 <= (_bbp[0] + _bbp[2]) / 2 <= W and 0 <= (_bbp[1] + _bbp[3]) / 2 <= H:
                             continue
                     if tr6 and all(math.isfinite(v) for v in tr6):
                         a_m, b_m, c_m, d_m, tx_m, ty_m = tr6
