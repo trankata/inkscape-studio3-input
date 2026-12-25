@@ -10,7 +10,10 @@ It reads the file itself (the reader was ported from the open-source
 - a **`Съдържание`** layer with the filled shapes and the embedded images
   (full resolution, clipped by their frame outlines), drawn in file order;
 - a **`Контури`** layer with the cut paths (red, 0.1 mm). When a file has no
-  separate cut shapes, the image-frame outlines are used instead.
+  separate cut shapes, the image-frame outlines are used instead;
+- texture fills (a pattern image with a fill matrix) drawn as clipped images;
+- open paths (fold/score lines) drawn as lines in the cut layer, not as fills;
+- ids and Inkscape labels from the object names stored in the file.
 
 The extension is useful for viewing a `.studio3` design, exporting it to SVG,
 or preparing it for another cutter. It does not cut directly.
@@ -127,15 +130,23 @@ The same rule is used for every image object - rotated copies and flipped
 objects included (T carries the rotation/flip).  The old frame / instance /
 2x-matrix heuristics remain only as a fallback when T or PM is missing.
 
-## What was fixed
+## What is handled (and how it was checked)
 
-- **Exact image placement** (T x pattern matrix) for clipped sheet images
-  (straws, toppers, stickers, masks).
-- **Rotated copies** (group matrices) and **flipped objects** (object matrix).
-- **Cut contours** from image frames when a file has no separate cut shapes;
-  near-white fills (`#F0..`) count as cut candidates, not colours.
-- **Reference-image skip** only for page-sized rectangle frames.
-- **Pillow palette warning** suppressed.
+- **Image placement** `T · PM` for every image object (see below).  Checked
+  against Silhouette Studio exports: cut contours match 24/24 and 17/17
+  within 0.000 mm and 0.099 mm.
+- **Rotated copies** (group matrices) and **flipped objects** (object
+  matrix).
+- **Cut contours** from image frames when a file has no separate cut
+  shapes.  A near-white fill (`#F0..`) is a cut candidate only when its
+  sub-paths form one outline with holes; a collection of scattered separate
+  pieces (vector polka dots on the background) is a printed pattern, not a
+  cut line.
+- **Fold/score lines**: an open path is drawn as a line, not as a fill.
+- **Texture fills** (pattern sheets such as polka dots).
+- **Page size** read from the page marker (portrait or landscape).
+- **Object names** as ids and labels, so objects can be found in Inkscape.
+- One odd object no longer stops the whole file.
 
 Older files/imports may still show the previous placement until the
 `.studio3` is imported again into a new document.
@@ -145,6 +156,10 @@ Older files/imports may still show the previous placement until the
 ## Limitations
 
 - `.studio3` is a proprietary format; parsing is best-effort.
+- The file has no explicit cut/no-cut flag that we could find (every object
+  carries the same cut style); the cut contours are inferred from geometry
+  (shapes without fill, white contours with holes, open lines, or the image
+  frames).  Unusual files may therefore differ.
 - Some files use a full-page preview instead of per-object images.
 - Very old Studio versions may not be supported by the reader.
 - This extension does not cut, send jobs, or talk to a plotter.
@@ -161,6 +176,11 @@ studio3_input.py            Inkscape InputExtension
 studio3_input.inx           Inkscape registration
 install.sh / uninstall.sh   install into the user profile
 notes-placement.md          .studio3 placement derivation and evidence
+studio3-format-notes.md     what is known about the .studio3 format
+selftest.py                 load a folder of .studio3 files and report errors
+find-studio-exports.py      find Studio-exported SVG/PDF files
+compare-studio3-export.py   compare an import with a Studio export
+pair-lib.py                 helpers for the comparison
 CHANGELOG.md
 THIRD_PARTY_NOTICES.md
 ```
